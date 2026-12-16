@@ -18,7 +18,7 @@ pub enum DataKey {
     ReserveConfig,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
 pub struct ReserveAllocation {
     pub wallet: Address,
@@ -28,7 +28,7 @@ pub struct ReserveAllocation {
     pub last_updated: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
 pub struct ReserveAllocationSummary {
     pub total_allocated: i128,
@@ -39,7 +39,7 @@ pub struct ReserveAllocationSummary {
     pub low_risk_wallets: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
 pub struct DepletionRiskAssessment {
     pub wallet: Address,
