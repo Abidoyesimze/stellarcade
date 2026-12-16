@@ -1,7 +1,5 @@
-#![no_std]
-
-use soroban_sdk::{Address, Env, Map, Vec};
 use crate::{DataKey, ReserveAllocation};
+use soroban_sdk::{Address, Env, Vec};
 
 /// Storage utilities for wallet reserves
 pub struct Storage;

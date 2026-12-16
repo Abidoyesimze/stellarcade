@@ -2,6 +2,10 @@
 //!
 //! Routes prize payouts through a delay queue. Exposes a route pressure
 //! summary and a per-payout delay accessor for monitoring and frontend use.
+//!
+//! Note: Queue release (`release_payout`) only removes a mature entry from the
+//! delay queue; it does not transfer tokens and is not by itself evidence of a
+//! completed token transfer.
 
 #![no_std]
 #![allow(unexpected_cfgs)]
@@ -23,11 +27,12 @@ use soroban_sdk::{contract, contracterror, contractimpl, Address, Env, Vec};
 #[repr(u32)]
 pub enum Error {
     AlreadyInitialized = 1,
-    NotInitialized     = 2,
-    NotAuthorized      = 3,
-    ContractPaused     = 4,
-    InvalidAmount      = 5,
-    IndexOutOfRange    = 6,
+    NotInitialized = 2,
+    NotAuthorized = 3,
+    ContractPaused = 4,
+    InvalidAmount = 5,
+    IndexOutOfRange = 6,
+    PayoutNotReleasable = 7,
 }
 
 const DEFAULT_DELAY_LEDGERS: u32 = 100;
@@ -128,7 +133,13 @@ impl PrizeRouterV2Contract {
         Ok(idx)
     }
 
-    /// Release a releasable payout by index (removes it from the queue).
+    /// Release a mature payout by index (removes it from the queue).
+    ///
+    /// Rejects with [`Error::PayoutNotReleasable`] if the current ledger
+    /// sequence is strictly less than the entry's `release_after` ledger.
+    ///
+    /// Note: Queue release alone only removes the queued record and does not
+    /// execute or prove an underlying token transfer.
     pub fn release_payout(env: Env, admin: Address, index: u32) -> Result<(), Error> {
         require_admin(&env, &admin)?;
         assert_not_paused(&env)?;
@@ -139,8 +150,9 @@ impl PrizeRouterV2Contract {
             .get(&DataKey::Queue)
             .unwrap_or(Vec::new(&env));
 
-        if index >= queue.len() {
-            return Err(Error::IndexOutOfRange);
+        let entry = queue.get(index).ok_or(Error::IndexOutOfRange)?;
+        if env.ledger().sequence() < entry.release_after {
+            return Err(Error::PayoutNotReleasable);
         }
 
         queue.remove(index);
