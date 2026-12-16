@@ -1,6 +1,14 @@
-#![no_std]
-
 use soroban_sdk::{contracttype, Address, Symbol};
+
+/// Authorized quest reward configuration
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct QuestRewardConfig {
+    pub quest_id: u64,
+    pub reward_amount: i128,
+    pub reward_token: Address,
+    pub active: bool,
+}
 
 /// Quest completion status types
 #[derive(Clone, PartialEq)]
