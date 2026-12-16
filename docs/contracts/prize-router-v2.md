@@ -69,11 +69,29 @@ pub fn set_paused(env: Env, admin: Address, paused: bool) -> Result<(), Error>
 
 `Result<(), Error>`
 
-### `enqueue_payout`
-Enqueue a payout into the delay queue.
+### `migrate_legacy_queue`
+Explicitly migrate legacy schema-v1 `Queue` (`Vec<PendingPayout>`) entries into schema-v2 stable-ID storage. Returns the number of migrated payouts.
 
 ```rust
-pub fn enqueue_payout(env: Env, admin: Address, recipient: Address, amount: i128) -> Result<u32, Error>
+pub fn migrate_legacy_queue(env: Env, admin: Address) -> Result<u32, Error>
+```
+
+#### Parameters
+
+| Name | Type |
+|------|------|
+| `env` | `Env` |
+| `admin` | `Address` |
+
+#### Return Type
+
+`Result<u32, Error>`
+
+### `enqueue_payout`
+Enqueue a payout into the delay queue and return its immutable payout ID.
+
+```rust
+pub fn enqueue_payout(env: Env, admin: Address, recipient: Address, amount: i128) -> Result<u64, Error>
 ```
 
 #### Parameters
@@ -87,13 +105,13 @@ pub fn enqueue_payout(env: Env, admin: Address, recipient: Address, amount: i128
 
 #### Return Type
 
-`Result<u32, Error>`
+`Result<u64, Error>`
 
 ### `release_payout`
-Release a releasable payout by index (removes it from the queue).
+Release a pending payout by its immutable ID.  Rejects already-released IDs with `Error::PayoutAlreadyReleased` and unknown IDs with `Error::PayoutNotFound`, ensuring retries never act on another payout.
 
 ```rust
-pub fn release_payout(env: Env, admin: Address, index: u32) -> Result<(), Error>
+pub fn release_payout(env: Env, admin: Address, payout_id: u64) -> Result<(), Error>
 ```
 
 #### Parameters
@@ -102,11 +120,65 @@ pub fn release_payout(env: Env, admin: Address, index: u32) -> Result<(), Error>
 |------|------|
 | `env` | `Env` |
 | `admin` | `Address` |
-| `index` | `u32` |
+| `payout_id` | `u64` |
 
 #### Return Type
 
 `Result<(), Error>`
+
+### `storage_version`
+Return the current storage schema version.
+
+```rust
+pub fn storage_version(env: Env) -> u32
+```
+
+#### Parameters
+
+| Name | Type |
+|------|------|
+| `env` | `Env` |
+
+#### Return Type
+
+`u32`
+
+### `get_payout`
+Return a pending payout entry by its immutable ID.
+
+```rust
+pub fn get_payout(env: Env, payout_id: u64) -> Option<PayoutEntry>
+```
+
+#### Parameters
+
+| Name | Type |
+|------|------|
+| `env` | `Env` |
+| `payout_id` | `u64` |
+
+#### Return Type
+
+`Option<PayoutEntry>`
+
+### `list_pending_payouts`
+Return a bounded slice of pending payouts starting at `offset` with at most `min(limit, MAX_ENUMERATION_LIMIT)` entries.
+
+```rust
+pub fn list_pending_payouts(env: Env, offset: u32, limit: u32) -> Vec<PayoutEntry>
+```
+
+#### Parameters
+
+| Name | Type |
+|------|------|
+| `env` | `Env` |
+| `offset` | `u32` |
+| `limit` | `u32` |
+
+#### Return Type
+
+`Vec<PayoutEntry>`
 
 ### `route_pressure_summary`
 Return a route pressure summary for the current queue state.  Zero-state (empty queue): all counts/amounts 0, `overloaded` false.
@@ -126,10 +198,10 @@ pub fn route_pressure_summary(env: Env) -> RoutePressureSummary
 `RoutePressureSummary`
 
 ### `payout_delay`
-Return delay information for a specific payout by queue index.  Zero-state: `found` false when index is out of range.
+Return delay information for a specific payout by its immutable ID.  Zero-state: `found` false when no pending payout exists for `payout_id`.
 
 ```rust
-pub fn payout_delay(env: Env, index: u32) -> PayoutDelayInfo
+pub fn payout_delay(env: Env, payout_id: u64) -> PayoutDelayInfo
 ```
 
 #### Parameters
@@ -137,7 +209,7 @@ pub fn payout_delay(env: Env, index: u32) -> PayoutDelayInfo
 | Name | Type |
 |------|------|
 | `env` | `Env` |
-| `index` | `u32` |
+| `payout_id` | `u64` |
 
 #### Return Type
 
