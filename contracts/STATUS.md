@@ -54,7 +54,7 @@ result whenever membership or test attributes change;
 | `badge-minter` | member | 14 |
 | `balance-management` | member | 10 |
 | `blind-auction` | member | 6 |
-| `bonus-rotator` | member | 6 |
+| `bonus-rotator` | member | 16 |
 | `bonus-vault` | member | 6 |
 | `bounty-escrow` | member | 8 |
 | `campaign-claims` | member | 5 |
