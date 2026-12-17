@@ -1,0 +1,12 @@
+{
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "contracts": {
+    "coinFlip": "CCU2WUPDNHOAKODQESXHRTK2PRU7MPXHPSY3ICVX34ESIQS7S6WU4OTQ",
+    "randomGenerator": "CB5MKKCPFYDSH6AUTTS4LSZQKWWWV55KSQZGJ3R3R6VGDF4S3JUDWH7Z",
+    "diceRoll": ""
+  },
+  "nativeToken": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "deployedAt": "2026-12-12T23:25:59Z"
+}

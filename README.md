@@ -16,24 +16,36 @@
 - **Multiple Games**: Coin Flip, Trivia, and more—all on-chain.
 - **Open Source**: Built by the community, for the community.
 
+## 📊 Project Usage & Community
+
+- **Web app**: [stellarcade.xyz](https://stellarcade.xyz)
+- **TypeScript SDK**: [`@stellarcade/sdk` on npm](https://www.npmjs.com/package/@stellarcade/sdk)
+- **Community-built**: more than 450 merged pull requests from over 140 [contributors](https://github.com/theblockcade/stellarcade/graphs/contributors)
+- **Release notes**: [GitHub Releases](https://github.com/theblockcade/stellarcade/releases)
+
+StellarCade is pre-1.0 software running on Stellar Testnet only. No external contract audit has been published.
+
 ## 🌐 Live Environment & Deployed Services (Stellar Testnet)
 
-| Service / Contract | Type / Hosting | Live Endpoint / Address |
-|---|---|---|
-| **Backend API** | Render Web Service | `https://stellarcade-backend.onrender.com/api` |
-| **Arbiter Engine** | Render Web Service | `https://stellarcade-arbiter.onrender.com` |
-| **Telegram Bot** | Render Web Service | Active via `@StellarcadeOfficialBot` |
-| **Coin Flip Contract** | Soroban Testnet | `CDP77TELLHACC46EHR3N4ISRWJME446AGK5RM7D4D42YKDCB4LXICKTE` |
-| **Prize Pool Contract** | Soroban Testnet | `CBVNIITX42KQA3MKNUBKG4YIK4FCASZQWKWGHY3YYMM4ANGZ6MOZI2EC` |
-| **Random Generator Contract** | Soroban Testnet | `CAMYBISVQSSVJ3EPAZQWKPTTPGTYY5XIS2BZAG4TYFWTUKHQNPVXAV4O` |
-| **Access Control Contract** | Soroban Testnet | `CC2IRAYC3CT5KAV4PZKXKCE45Z3QAJQSJH7P5J3GITJT4T3KZ6634R7K` |
-| **Achievement Badge Contract** | Soroban Testnet | `CC7SDE6RRV4X7XRHU6OM6GLDIKBC6EZYNHTRGDLEHYNVUWWO3LUJLA5M` |
+> **Known issue:** the nightly testnet smoke test is failing because the deployed coin-flip contract has no stored configuration. Follow [#1705](https://github.com/theblockcade/stellarcade/issues/1705) for status.
+
+| Service / Contract             | Type / Hosting     | Live Endpoint / Address                                    |
+| ------------------------------ | ------------------ | ---------------------------------------------------------- |
+| **Backend API**                | Render Web Service | `https://stellarcade-backend.onrender.com/api`             |
+| **Arbiter Engine**             | Render Web Service | `https://stellarcade-arbiter.onrender.com`                 |
+| **Telegram Bot**               | Render Web Service | Active via `@StellarcadeOfficialBot`                       |
+| **Coin Flip Contract**         | Soroban Testnet    | `CCU2WUPDNHOAKODQESXHRTK2PRU7MPXHPSY3ICVX34ESIQS7S6WU4OTQ` |
+| **Dice Roll Contract**         | Soroban Testnet    | Not configured, pending verified deployment |
+| **Prize Pool Contract**        | Soroban Testnet    | `CBVNIITX42KQA3MKNUBKG4YIK4FCASZQWKWGHY3YYMM4ANGZ6MOZI2EC` |
+| **Random Generator Contract**  | Soroban Testnet    | `CB5MKKCPFYDSH6AUTTS4LSZQKWWWV55KSQZGJ3R3R6VGDF4S3JUDWH7Z` |
+| **Access Control Contract**    | Soroban Testnet    | `CC2IRAYC3CT5KAV4PZKXKCE45Z3QAJQSJH7P5J3GITJT4T3KZ6634R7K` |
+| **Achievement Badge Contract** | Soroban Testnet    | `CC7SDE6RRV4X7XRHU6OM6GLDIKBC6EZYNHTRGDLEHYNVUWWO3LUJLA5M` |
 
 ## 🛠 Tech Stack
 
 - **Smart Contracts**: Rust & Soroban SDK
 - **Backend**: Node.js, Express, PostgreSQL, Redis
-- **Frontend**: Vite + React (TypeScript)
+- **Web app**: Next.js + React (TypeScript)
 - **Infrastructure**: Docker, GitHub Actions
 
 ## 📦 TypeScript SDK
@@ -48,10 +60,12 @@ For setup and client configuration details, see the [stellarcade-sdk repository]
 
 ## 🚀 Quick Start
 
+> **New Contributor?** Follow our step-by-step [**End-to-End Testnet Quickstart**](docs/QUICKSTART.md) to run the full stack locally, deploy/wire contracts, and play a real round on testnet.
+
 ### Prerequisites
 
 - [Rust & Soroban CLI](https://soroban.stellar.org/docs/getting-started/setup)
-- [Node.js (v18+)](https://nodejs.org/)
+- [Node.js (v22+)](https://nodejs.org/) and [pnpm](https://pnpm.io/) (v9)
 - [Docker](https://www.docker.com/)
 
 ### Local Development Setup
@@ -75,8 +89,8 @@ cd contracts && soroban contract build && cd ..
 # Set up backend
 cd backend && npm install && npm run migrate && cd ..
 
-# Set up frontend
-cd frontend && pnpm install && cd ..
+# Install web app dependencies (from the repository root)
+pnpm install
 ```
 
 See the complete [Setup Guide](docs/SETUP.md) for detailed instructions, verification steps, and troubleshooting.
@@ -94,9 +108,11 @@ stellarcade/
 │   ├── src/          # Source code
 │   ├── migrations/   # Database migrations
 │   └── tests/        # API tests
-├── frontend/          # React + Vite frontend
-│   ├── src/          # React components
-│   └── tests/        # Frontend tests
+├── apps/
+│   └── web/          # Next.js web app
+├── packages/          # Shared packages (design tokens)
+├── tools/             # Developer tools
+├── experimental/      # Unsupported community experiments
 ├── docs/             # Documentation
 └── scripts/          # Utility scripts
 ```
@@ -110,12 +126,13 @@ stellarcade/
 | [API Reference](docs/API_DOCUMENTATION.md) | REST API documentation           |
 | [Game Rules](docs/GAME_RULES.md)           | Game mechanics and rules         |
 | [Deployment](docs/DEPLOYMENT.md)           | Production deployment guide      |
+| [Incident Runbook](docs/runbook.md)        | Oracle / indexer / RPC incidents |
 | [Contributing](CONTRIBUTING.md)            | How to contribute                |
 
 ### Subsystem Documentation
 
 - [Backend](backend/README.md) - API server setup and development
-- [Frontend](frontend/README.md) - Frontend development guide
+- [Web app](apps/web/MIGRATION.md) - Next.js migration notes
 - [Contracts](contracts/README.md) - Smart contract development
 
 ## 🧪 Testing
@@ -127,8 +144,8 @@ cd contracts && cargo test
 # Run backend tests
 cd backend && npm test
 
-# Run frontend tests
-cd frontend && pnpm test
+# Run web app tests
+pnpm --filter @stellarcade/web test
 ```
 
 ## 🐳 Docker Commands
