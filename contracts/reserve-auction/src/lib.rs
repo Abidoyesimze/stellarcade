@@ -41,6 +41,7 @@ pub enum Error {
     AuctionNotEnded = 11,
     AlreadySettled = 12,
     SellerMismatch = 13,
+    AuctionIdExhausted = 14,
 }
 
 #[contract]
@@ -93,6 +94,8 @@ impl ReserveAuction {
         }
 
         let auction_id = storage::get_next_auction_id(&env);
+        let next_auction_id = auction_id.checked_add(1).ok_or(Error::AuctionIdExhausted)?;
+
         storage::set_auction(
             &env,
             &ReserveAuctionLot {
@@ -108,7 +111,7 @@ impl ReserveAuction {
                 settled: false,
             },
         );
-        storage::set_next_auction_id(&env, auction_id.saturating_add(1));
+        storage::set_next_auction_id(&env, next_auction_id);
 
         let mut stats = storage::get_seller_stats(&env, &seller);
         stats.total_created = stats.total_created.saturating_add(1);
