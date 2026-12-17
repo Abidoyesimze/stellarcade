@@ -6,7 +6,7 @@ use soroban_sdk::{
 
 pub mod storage;
 #[cfg(test)]
-mod test;
+pub mod test;
 pub mod types;
 
 #[derive(Clone)]
@@ -64,6 +64,7 @@ pub enum Error {
     WalletNotFound = 5,
     InvalidAmount = 6,
     InsufficientReserves = 7,
+    Overflow = 8,
 }
 
 #[contract]
@@ -105,7 +106,13 @@ impl WalletReserves {
         Ok(())
     }
 
-    /// Allocate reserves to a wallet
+    /// Allocate reserves to a wallet using replacement semantics.
+    ///
+    /// Sets the wallet's `allocated_amount` (and resets `available_amount`) to
+    /// `amount` and reconciles `TotalReserves` by replacing the wallet's
+    /// previous allocation with `amount` using checked arithmetic. Reallocating
+    /// an existing wallet with the same amount leaves `TotalReserves`
+    /// unchanged.
     pub fn allocate_reserves(
         env: Env,
         admin: Address,
@@ -121,6 +128,27 @@ impl WalletReserves {
             return Err(Error::InvalidAmount);
         }
 
+        let previous_allocated: i128 = env
+            .storage()
+            .persistent()
+            .get::<DataKey, ReserveAllocation>(&DataKey::WalletReserve(wallet.clone()))
+            .map(|existing| existing.allocated_amount)
+            .unwrap_or(0);
+
+        let current_total: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalReserves)
+            .unwrap_or(0);
+
+        let base_total = current_total
+            .checked_sub(previous_allocated)
+            .ok_or(Error::Overflow)?;
+        if base_total < 0 {
+            return Err(Error::Overflow);
+        }
+        let new_total = base_total.checked_add(amount).ok_or(Error::Overflow)?;
+
         let allocation = ReserveAllocation {
             wallet: wallet.clone(),
             allocated_amount: amount,
@@ -132,20 +160,16 @@ impl WalletReserves {
         env.storage()
             .persistent()
             .set(&DataKey::WalletReserve(wallet), &allocation);
-
-        let current_total: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::TotalReserves)
-            .unwrap_or(0);
         env.storage()
             .persistent()
-            .set(&DataKey::TotalReserves, &(current_total + amount));
+            .set(&DataKey::TotalReserves, &new_total);
 
         Ok(())
     }
 
-    /// Update available reserves for a wallet
+    /// Update available reserves for a wallet.
+    ///
+    /// Enforces `0 <= new_available <= allocated_amount`.
     pub fn update_available_reserves(
         env: Env,
         admin: Address,
@@ -165,6 +189,10 @@ impl WalletReserves {
             .persistent()
             .get(&DataKey::WalletReserve(wallet.clone()))
             .ok_or(Error::WalletNotFound)?;
+
+        if new_available > allocation.allocated_amount {
+            return Err(Error::InvalidAmount);
+        }
 
         allocation.available_amount = new_available;
         allocation.last_updated = env.ledger().timestamp();
@@ -213,7 +241,7 @@ impl WalletReserves {
 
         let risk_level = if allocation.available_amount <= allocation.depletion_threshold {
             symbol_short!("HIGH")
-        } else if allocation.available_amount <= allocation.depletion_threshold * 2 {
+        } else if allocation.available_amount <= allocation.depletion_threshold.saturating_mul(2) {
             symbol_short!("MEDIUM")
         } else {
             symbol_short!("LOW")

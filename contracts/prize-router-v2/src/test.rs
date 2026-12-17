@@ -1,5 +1,8 @@
 use super::*;
-use soroban_sdk::{testutils::Address as _, Address, Env, Vec};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    Address, Env, Vec,
+};
 
 fn setup(env: &Env) -> (PrizeRouterV2ContractClient<'_>, Address) {
     let admin = Address::generate(env);
@@ -105,6 +108,9 @@ fn test_stable_ids_across_removals_and_retry_cannot_retarget() {
     assert_eq!(id_b, 2);
     assert_eq!(id_c, 3);
     assert_eq!(client.queue_length(), 3);
+
+    // Advance ledger past default delay (100) so payouts are mature
+    env.ledger().set_sequence_number(200);
 
     // Remove A — B and C retain their original IDs
     client.release_payout(&admin, &id_a);
@@ -218,7 +224,8 @@ fn test_legacy_queue_migration() {
     assert_eq!(p2.recipient, r2);
     assert_eq!(p2.amount, 600);
 
-    // Release first migrated payout, second retains its stable ID 2
+    // Advance ledger past release_after (110) before releasing first migrated payout
+    env.ledger().set_sequence_number(200);
     client.release_payout(&admin, &1);
     assert!(client.get_payout(&1).is_none());
     assert_eq!(client.get_payout(&2).unwrap().recipient, r2);
@@ -258,4 +265,114 @@ fn test_routing_paths_summary() {
     let summary_updated = client.routing_paths_summary();
     assert_eq!(summary_updated.fee_slippage, 150);
     assert!(summary_updated.is_paused);
+}
+
+// ---------------------------------------------------------------------------
+// release_after enforcement regression tests (#1756)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_release_rejected_before_release_after_preserves_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(100);
+    let (client, admin) = setup(&env);
+
+    client.set_delay(&admin, &50);
+    let recipient_a = Address::generate(&env);
+    let recipient_b = Address::generate(&env);
+
+    let id_a = client.enqueue_payout(&admin, &recipient_a, &500);
+    let id_b = client.enqueue_payout(&admin, &recipient_b, &750);
+    assert_eq!(id_a, 1);
+    assert_eq!(id_b, 2);
+
+    // Advance to release_after - 1 (100 + 50 - 1 = 149)
+    env.ledger().set_sequence_number(149);
+    let delay_before = client.payout_delay(&id_a);
+    assert!(delay_before.found);
+    assert!(!delay_before.releasable);
+    assert_eq!(delay_before.ledgers_remaining, 1);
+
+    let result = client.try_release_payout(&admin, &id_a);
+    assert_eq!(result, Err(Ok(Error::PayoutNotReleasable)));
+
+    // Pressure totals and all queue contents must remain intact after early failure
+    assert_eq!(client.queue_length(), 2);
+    let summary = client.route_pressure_summary();
+    assert_eq!(summary.pending_count, 2);
+    assert_eq!(summary.total_pending_amount, 1250);
+    assert_eq!(summary.releasable_count, 0);
+
+    let info_a = client.payout_delay(&id_a);
+    let info_b = client.payout_delay(&id_b);
+    assert!(info_a.found && !info_a.releasable && info_a.ledgers_remaining == 1);
+    assert!(info_b.found && !info_b.releasable && info_b.ledgers_remaining == 1);
+}
+
+#[test]
+fn test_release_succeeds_at_exact_release_after_and_afterwards() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(200);
+    let (client, admin) = setup(&env);
+
+    client.set_delay(&admin, &20);
+    let recipient_a = Address::generate(&env);
+    let recipient_b = Address::generate(&env);
+    let recipient_c = Address::generate(&env);
+
+    // Entry 1: release_after = 220
+    let id_a = client.enqueue_payout(&admin, &recipient_a, &300);
+
+    // Advance to 205, enqueue entry 2 (release_after = 225) and entry 3 (release_after = 225)
+    env.ledger().set_sequence_number(205);
+    let id_b = client.enqueue_payout(&admin, &recipient_b, &400);
+    let id_c = client.enqueue_payout(&admin, &recipient_c, &500);
+
+    // At ledger 219 (release_after - 1 for entry 1): rejected
+    env.ledger().set_sequence_number(219);
+    assert_eq!(
+        client.try_release_payout(&admin, &id_a),
+        Err(Ok(Error::PayoutNotReleasable))
+    );
+    assert_eq!(client.queue_length(), 3);
+
+    // At ledger 220 (exact release_after for entry 1): entry 1 succeeds, entry 2 still rejected
+    env.ledger().set_sequence_number(220);
+    assert!(client.payout_delay(&id_a).releasable);
+    assert!(!client.payout_delay(&id_b).releasable);
+    assert_eq!(
+        client.try_release_payout(&admin, &id_b),
+        Err(Ok(Error::PayoutNotReleasable))
+    );
+
+    client.release_payout(&admin, &id_a);
+    assert_eq!(client.queue_length(), 2);
+    let summary_after_first = client.route_pressure_summary();
+    assert_eq!(summary_after_first.pending_count, 2);
+    assert_eq!(summary_after_first.total_pending_amount, 900);
+    assert_eq!(summary_after_first.releasable_count, 0);
+
+    // Remaining entries keep their stable IDs (id_b and id_c), both maturing at 225
+    assert_eq!(client.payout_delay(&id_b).ledgers_remaining, 5);
+    assert_eq!(client.payout_delay(&id_c).ledgers_remaining, 5);
+
+    // At ledger 230 (after release_after = 225): release id_c (500)
+    // and verify id_b (400) is preserved
+    env.ledger().set_sequence_number(230);
+    client.release_payout(&admin, &id_c);
+    assert_eq!(client.queue_length(), 1);
+    let summary_after_second = client.route_pressure_summary();
+    assert_eq!(summary_after_second.pending_count, 1);
+    assert_eq!(summary_after_second.total_pending_amount, 400);
+    assert_eq!(summary_after_second.releasable_count, 1);
+
+    // Release final entry afterwards
+    client.release_payout(&admin, &id_b);
+    assert_eq!(client.queue_length(), 0);
+    let summary_empty = client.route_pressure_summary();
+    assert_eq!(summary_empty.pending_count, 0);
+    assert_eq!(summary_empty.total_pending_amount, 0);
+    assert_eq!(summary_empty.releasable_count, 0);
 }
