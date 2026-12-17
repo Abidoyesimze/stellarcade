@@ -70,8 +70,8 @@ You have two choices: use the committed deployment manifest or deploy your own f
 
 StellarCade commits active, funded testnet contracts in `deployments/testnet.json`:
 
-- **Coin-Flip:** `CD2JPFUCKNDMA3OVYVQOAELTMR5VQPMAA6J6GJYQE2SQFNGKCBSSOKG5`
-- **Random-Generator (RNG):** `CD3VAX3DZEGWEMMPK35MYPS43HMFTNHZK5SY22JLEHHENXJATWP4HJY5`
+- **Coin-Flip:** `CCU2WUPDNHOAKODQESXHRTK2PRU7MPXHPSY3ICVX34ESIQS7S6WU4OTQ`
+- **Random-Generator (RNG):** `CB5MKKCPFYDSH6AUTTS4LSZQKWWWV55KSQZGJ3R3R6VGDF4S3JUDWH7Z`
 
 ### Option B: Deploy Your Own Contracts to Testnet
 
@@ -85,7 +85,7 @@ If you want your own isolated contract instances:
 ./scripts/deploy-contracts.sh --network testnet --source admin --build
 ```
 
-This deploys both contracts, initializes the house bankroll, commits initial entropy seeds, and writes contract IDs to `deployments/testnet.json`.
+This deploys both contracts, initializes the house bankroll, and writes contract IDs to `deployments/testnet.json`. The oracle worker commits seeds once it is running.
 
 ---
 
@@ -113,8 +113,8 @@ HORIZON_URL=https://horizon-testnet.stellar.org
 SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
 NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
 
-COIN_FLIP_CONTRACT_ID=CD2JPFUCKNDMA3OVYVQOAELTMR5VQPMAA6J6GJYQE2SQFNGKCBSSOKG5
-RANDOM_GENERATOR_CONTRACT_ID=CD3VAX3DZEGWEMMPK35MYPS43HMFTNHZK5SY22JLEHHENXJATWP4HJY5
+COIN_FLIP_CONTRACT_ID=CCU2WUPDNHOAKODQESXHRTK2PRU7MPXHPSY3ICVX34ESIQS7S6WU4OTQ
+RANDOM_GENERATOR_CONTRACT_ID=CB5MKKCPFYDSH6AUTTS4LSZQKWWWV55KSQZGJ3R3R6VGDF4S3JUDWH7Z
 
 # Workers: Enable oracle (to fulfill randomness) and indexer (to record game history)
 ORACLE_ENABLED=true
@@ -139,8 +139,8 @@ NEXT_PUBLIC_STELLAR_NETWORK=testnet
 NEXT_PUBLIC_SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
 NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
 
-NEXT_PUBLIC_COIN_FLIP_CONTRACT_ID=CD2JPFUCKNDMA3OVYVQOAELTMR5VQPMAA6J6GJYQE2SQFNGKCBSSOKG5
-NEXT_PUBLIC_RANDOM_GENERATOR_CONTRACT_ID=CD3VAX3DZEGWEMMPK35MYPS43HMFTNHZK5SY22JLEHHENXJATWP4HJY5
+NEXT_PUBLIC_COIN_FLIP_CONTRACT_ID=CCU2WUPDNHOAKODQESXHRTK2PRU7MPXHPSY3ICVX34ESIQS7S6WU4OTQ
+NEXT_PUBLIC_RANDOM_GENERATOR_CONTRACT_ID=CB5MKKCPFYDSH6AUTTS4LSZQKWWWV55KSQZGJ3R3R6VGDF4S3JUDWH7Z
 ```
 
 ---

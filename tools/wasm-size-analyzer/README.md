@@ -70,3 +70,11 @@ npm run dev
 ## License
 
 MIT
+
+## Enforced byte budget (CI)
+
+`--max-bytes <n>` fails the run when the module is larger than `n` bytes. A module of exactly `n` bytes passes.
+
+- Exit codes: `0` within budget, `2` over budget, `1` for errors or a malformed `--max-bytes` (non-negative integers only).
+- With `--json`, output gains `budget: { maxBytes, actualBytes, withinBudget }`.
+- Without `--max-bytes`, behavior is unchanged (warnings only).
