@@ -16,7 +16,18 @@
 - **Multiple Games**: Coin Flip, Trivia, and more—all on-chain.
 - **Open Source**: Built by the community, for the community.
 
+## 📊 Project Usage & Community
+
+- **Web app**: [stellarcade.xyz](https://stellarcade.xyz)
+- **TypeScript SDK**: [`@stellarcade/sdk` on npm](https://www.npmjs.com/package/@stellarcade/sdk)
+- **Community-built**: more than 450 merged pull requests from over 140 [contributors](https://github.com/theblockcade/stellarcade/graphs/contributors)
+- **Release notes**: [GitHub Releases](https://github.com/theblockcade/stellarcade/releases)
+
+StellarCade is pre-1.0 software running on Stellar Testnet only. No external contract audit has been published.
+
 ## 🌐 Live Environment & Deployed Services (Stellar Testnet)
+
+> **Known issue:** the nightly testnet smoke test is failing because the deployed coin-flip contract has no stored configuration. Follow [#1705](https://github.com/theblockcade/stellarcade/issues/1705) for status.
 
 | Service / Contract             | Type / Hosting     | Live Endpoint / Address                                    |
 | ------------------------------ | ------------------ | ---------------------------------------------------------- |
@@ -34,7 +45,7 @@
 
 - **Smart Contracts**: Rust & Soroban SDK
 - **Backend**: Node.js, Express, PostgreSQL, Redis
-- **Frontend**: Vite + React (TypeScript)
+- **Web app**: Next.js + React (TypeScript)
 - **Infrastructure**: Docker, GitHub Actions
 
 ## 📦 TypeScript SDK
@@ -54,7 +65,7 @@ For setup and client configuration details, see the [stellarcade-sdk repository]
 ### Prerequisites
 
 - [Rust & Soroban CLI](https://soroban.stellar.org/docs/getting-started/setup)
-- [Node.js (v18+)](https://nodejs.org/)
+- [Node.js (v22+)](https://nodejs.org/) and [pnpm](https://pnpm.io/) (v9)
 - [Docker](https://www.docker.com/)
 
 ### Local Development Setup
@@ -78,8 +89,8 @@ cd contracts && soroban contract build && cd ..
 # Set up backend
 cd backend && npm install && npm run migrate && cd ..
 
-# Set up frontend
-cd frontend && pnpm install && cd ..
+# Install web app dependencies (from the repository root)
+pnpm install
 ```
 
 See the complete [Setup Guide](docs/SETUP.md) for detailed instructions, verification steps, and troubleshooting.
@@ -97,9 +108,11 @@ stellarcade/
 │   ├── src/          # Source code
 │   ├── migrations/   # Database migrations
 │   └── tests/        # API tests
-├── frontend/          # React + Vite frontend
-│   ├── src/          # React components
-│   └── tests/        # Frontend tests
+├── apps/
+│   └── web/          # Next.js web app
+├── packages/          # Shared packages (design tokens)
+├── tools/             # Developer tools
+├── experimental/      # Unsupported community experiments
 ├── docs/             # Documentation
 └── scripts/          # Utility scripts
 ```
@@ -119,7 +132,7 @@ stellarcade/
 ### Subsystem Documentation
 
 - [Backend](backend/README.md) - API server setup and development
-- [Frontend](frontend/README.md) - Frontend development guide
+- [Web app](apps/web/MIGRATION.md) - Next.js migration notes
 - [Contracts](contracts/README.md) - Smart contract development
 
 ## 🧪 Testing
@@ -131,8 +144,8 @@ cd contracts && cargo test
 # Run backend tests
 cd backend && npm test
 
-# Run frontend tests
-cd frontend && pnpm test
+# Run web app tests
+pnpm --filter @stellarcade/web test
 ```
 
 ## 🐳 Docker Commands
