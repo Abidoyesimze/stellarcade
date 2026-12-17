@@ -40,7 +40,7 @@ This single command:
 - Authorizes `coin-flip` as an authorized caller on `random-generator`.
 - Initializes `coin-flip` with `admin`, `random-generator`, native XLM SAC (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`), wager limits, and 250 bps house edge.
 - Funds the house bankroll via `fund_house`.
-- Commits initial seed commitments via `commit_seeds`.
+- Leaves seed commitments to the oracle worker, which stores each seed before committing it.
 - Outputs contract addresses and network config to `deployments/testnet.json`.
 
 ### 4. Re-running Deployments
@@ -87,7 +87,7 @@ CI runs it from `.github/workflows/testnet-smoke.yml` nightly and on
 `workflow_dispatch` (not on pull requests). A failed step fails the job.
 
 
-The deployment script builds, deploys, authorizes, initializes, and funds dice-roll alongside coin-flip. It writes `contracts.diceRoll` and the dice-roll environment variable names to the deployment output.
+The deployment script does not deploy dice-roll, because the contract has no way to fund or check a house bankroll. `contracts.diceRoll` stays empty.
 
 ## Verify the testnet manifest
 
