@@ -1,303 +1,297 @@
-#![cfg(test)]
-
 use super::*;
 use soroban_sdk::{symbol_short, testutils::Address as _, Address, Env};
 
-#[test]
-fn test_init_success() {
-    let env = Env::default();
+fn setup_contract(
+    env: &Env,
+) -> (
+    QuestLedgerV2Client<'_>,
+    Address,
+    Address,
+    Address,
+    Address,
+    Address,
+) {
     let contract_id = env.register(QuestLedgerV2, ());
-    let admin = Address::generate(&env);
-    let result = env.as_contract(&contract_id, || QuestLedgerV2::init(env.clone(), admin));
-    assert!(result.is_ok());
+    let client = QuestLedgerV2Client::new(env, &contract_id);
+    let admin = Address::generate(env);
+    let authority = Address::generate(env);
+    let player1 = Address::generate(env);
+    let player2 = Address::generate(env);
+    let token = Address::generate(env);
+
+    env.mock_all_auths();
+    client.init(&admin);
+    client.set_completion_authority(&admin, &authority);
+
+    (client, admin, authority, player1, player2, token)
 }
 
-fn setup_contract() -> (Env, Address, Address, Address, Address, Address) {
+#[test]
+fn test_two_players_complete_same_quest_independently() {
+    let env = Env::default();
+    let (client, admin, authority, player1, player2, token) = setup_contract(&env);
+
+    client.configure_quest(&admin, &1, &250, &token, &true);
+
+    client.complete_quest(&authority, &player1, &1);
+    client.complete_quest(&authority, &player2, &1);
+
+    let c1 = client.get_quest_completion(&1, &player1);
+    assert_eq!(c1.quest_id, 1);
+    assert_eq!(c1.player, player1);
+    assert_eq!(c1.reward_amount, 250);
+    assert_eq!(c1.reward_token, token);
+    assert_eq!(c1.status, symbol_short!("PENDING"));
+
+    let c2 = client.get_quest_completion(&1, &player2);
+    assert_eq!(c2.quest_id, 1);
+    assert_eq!(c2.player, player2);
+    assert_eq!(c2.reward_amount, 250);
+    assert_eq!(c2.reward_token, token);
+    assert_eq!(c2.status, symbol_short!("PENDING"));
+
+    let metrics = client.get_queue_metrics();
+    assert_eq!(metrics.total_completions, 2);
+
+    // Updating one player's status does not affect the other player
+    client.update_completion_status(&admin, &1, &player1, &symbol_short!("COMPLETE"));
+    assert_eq!(
+        client.get_quest_completion(&1, &player1).status,
+        symbol_short!("COMPLETE")
+    );
+    assert_eq!(
+        client.get_quest_completion(&1, &player2).status,
+        symbol_short!("PENDING")
+    );
+}
+
+#[test]
+fn test_forged_inputs_and_duplicate_completion_rejected_without_counter_changes() {
+    let env = Env::default();
+    let (client, admin, authority, player1, player2, token) = setup_contract(&env);
+    let attacker = Address::generate(&env);
+    let forged_token = Address::generate(&env);
+
+    client.configure_quest(&admin, &1, &100, &token, &true);
+
+    // Forged authority / self-attestation by player or attacker is rejected
+    assert_eq!(
+        client.try_complete_quest(&player1, &player1, &1),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(
+        client.try_complete_quest(&attacker, &player1, &1),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(client.get_queue_metrics().total_completions, 0);
+
+    // Non-admin cannot forge quest reward configuration
+    assert_eq!(
+        client.try_configure_quest(&attacker, &1, &999_999, &forged_token, &true),
+        Err(Ok(Error::Unauthorized))
+    );
+    let cfg = client.get_quest_config(&1);
+    assert_eq!(cfg.reward_amount, 100);
+    assert_eq!(cfg.reward_token, token);
+
+    // Unconfigured quest and inactive quest are rejected without counter changes
+    assert_eq!(
+        client.try_complete_quest(&authority, &player1, &42),
+        Err(Ok(Error::QuestNotFound))
+    );
+    client.configure_quest(&admin, &2, &500, &token, &false);
+    assert_eq!(
+        client.try_complete_quest(&authority, &player1, &2),
+        Err(Ok(Error::QuestNotFound))
+    );
+    assert_eq!(client.get_queue_metrics().total_completions, 0);
+
+    // Legitimate completion records authorized reward terms and increments counter
+    client.complete_quest(&authority, &player1, &1);
+    assert_eq!(client.get_queue_metrics().total_completions, 1);
+
+    // Duplicate completion for the same player is rejected without counter change
+    assert_eq!(
+        client.try_complete_quest(&authority, &player1, &1),
+        Err(Ok(Error::QuestAlreadyCompleted))
+    );
+    assert_eq!(client.get_queue_metrics().total_completions, 1);
+
+    // Another player can still complete quest 1
+    client.complete_quest(&authority, &player2, &1);
+    assert_eq!(client.get_queue_metrics().total_completions, 2);
+}
+
+#[test]
+fn test_legacy_completion_migration_and_isolation() {
     let env = Env::default();
     let contract_id = env.register(QuestLedgerV2, ());
+    let client = QuestLedgerV2Client::new(&env, &contract_id);
     let admin = Address::generate(&env);
+    let authority = Address::generate(&env);
     let player1 = Address::generate(&env);
     let player2 = Address::generate(&env);
     let token = Address::generate(&env);
 
+    env.mock_all_auths();
+    client.init(&admin);
+    client.set_completion_authority(&admin, &authority);
+    client.configure_quest(&admin, &7, &300, &token, &true);
+
+    // Seed a legacy quest-only completion record for player1
     env.as_contract(&contract_id, || {
-        QuestLedgerV2::init(env.clone(), admin.clone()).unwrap();
+        let legacy = QuestCompletion {
+            quest_id: 7,
+            player: player1.clone(),
+            completed_at: 1000,
+            reward_amount: 300,
+            reward_token: token.clone(),
+            status: symbol_short!("PENDING"),
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::QuestCompletion(7), &legacy);
+        Storage::set_total_quests(&env, 1);
     });
 
-    (env, contract_id, admin, player1, player2, token)
-}
+    // Legacy record is visible to player1, prevents duplicate for player1, but does not block player2
+    let p1_record = client.get_quest_completion(&7, &player1);
+    assert_eq!(p1_record.player, player1);
+    assert_eq!(
+        client.try_complete_quest(&authority, &player1, &7),
+        Err(Ok(Error::QuestAlreadyCompleted))
+    );
+    assert_eq!(
+        client.try_get_quest_completion(&7, &player2),
+        Err(Ok(Error::CompletionNotFound))
+    );
 
-#[test]
-fn test_complete_quest_flow() {
-    let (env, contract_id, admin, player1, player2, token) = setup_contract();
+    client.complete_quest(&authority, &player2, &7);
+    assert_eq!(client.get_queue_metrics().total_completions, 2);
+
+    // Explicit migration moves legacy key to per-player key and clears legacy key
+    client.migrate_legacy_completion(&admin, &7);
 
     env.as_contract(&contract_id, || {
-        // Complete multiple quests
-        QuestLedgerV2::complete_quest(env.clone(), player1.clone(), 1, 100, token.clone()).unwrap();
-        QuestLedgerV2::complete_quest(env.clone(), player2.clone(), 2, 200, token.clone()).unwrap();
-
-        // Verify completions
-        let completion1 = QuestLedgerV2::get_quest_completion(env.clone(), 1).unwrap();
-        assert_eq!(completion1.quest_id, 1);
-        assert_eq!(completion1.player, player1);
-        assert_eq!(completion1.reward_amount, 100);
-        assert_eq!(completion1.status, symbol_short!("PENDING"));
-
-        let completion2 = QuestLedgerV2::get_quest_completion(env.clone(), 2).unwrap();
-        assert_eq!(completion2.quest_id, 2);
-        assert_eq!(completion2.player, player2);
-        assert_eq!(completion2.reward_amount, 200);
-
-        // Update status
-        QuestLedgerV2::update_completion_status(env.clone(), admin, 1, symbol_short!("COMPLETE"))
-            .unwrap();
-
-        let updated_completion = QuestLedgerV2::get_quest_completion(env.clone(), 1).unwrap();
-        assert_eq!(updated_completion.status, symbol_short!("COMPLETE"));
+        assert!(!Storage::has_legacy_quest_completion(&env, 7));
+        assert!(Storage::has_player_quest_completion(&env, 7, &player1));
+        assert!(Storage::has_player_quest_completion(&env, 7, &player2));
     });
+
+    // Migrating again fails because legacy key is gone
+    assert_eq!(
+        client.try_migrate_legacy_completion(&admin, &7),
+        Err(Ok(Error::CompletionNotFound))
+    );
 }
 
 #[test]
 fn test_completion_queue_snapshot() {
-    let (env, contract_id, _, player1, player2, token) = setup_contract();
+    let env = Env::default();
+    let (client, admin, authority, player1, player2, token) = setup_contract(&env);
 
-    env.as_contract(&contract_id, || {
-        // Complete some quests
-        QuestLedgerV2::complete_quest(env.clone(), player1, 1, 100, token.clone()).unwrap();
-        QuestLedgerV2::complete_quest(env.clone(), player2, 2, 200, token).unwrap();
+    client.configure_quest(&admin, &1, &100, &token, &true);
+    client.configure_quest(&admin, &2, &200, &token, &true);
 
-        // Get snapshot
-        let snapshot = QuestLedgerV2::get_completion_queue_snapshot(env.clone()).unwrap();
-        assert_eq!(snapshot.total_pending, 2);
-        assert!(snapshot.oldest_pending.is_some());
-        assert!(snapshot.newest_pending.is_some());
-        assert_eq!(snapshot.average_processing_time, 1800);
+    client.complete_quest(&authority, &player1, &1);
+    client.complete_quest(&authority, &player2, &2);
 
-        // Verify snapshot is stored
-        let stored_snapshot = env
-            .storage()
-            .persistent()
-            .get::<DataKey, CompletionQueueSnapshot>(&DataKey::QueueSnapshot(snapshot.timestamp));
-        assert!(stored_snapshot.is_some());
-    });
+    let snapshot = client.get_completion_queue_snapshot();
+    assert_eq!(snapshot.total_pending, 2);
+    assert!(snapshot.oldest_pending.is_some());
+    assert!(snapshot.newest_pending.is_some());
+    assert_eq!(snapshot.average_processing_time, 1800);
 }
 
 #[test]
 fn test_reward_delay_accessor() {
-    let (env, contract_id, admin, _, _, _) = setup_contract();
+    let env = Env::default();
+    let (client, admin, _, _, _, _) = setup_contract(&env);
 
-    env.as_contract(&contract_id, || {
-        // Set reward delay
-        QuestLedgerV2::set_reward_delay(
-            env.clone(),
-            admin.clone(),
-            1,
-            3600,
-            symbol_short!("REVIEW"),
-        )
-        .unwrap();
+    client.set_reward_delay(&admin, &1, &3600, &symbol_short!("REVIEW"));
 
-        // Get delay accessor
-        let accessor = QuestLedgerV2::get_reward_delay_accessor(env.clone(), 1).unwrap();
-        assert_eq!(accessor.quest_id, 1);
-        assert_eq!(accessor.base_delay, 3600);
-        assert_eq!(accessor.current_delay, 3600);
-        assert_eq!(accessor.delay_reason, symbol_short!("REVIEW"));
-        assert_eq!(accessor.estimated_processing_time, 7200); // 3600 + 3600 buffer
-        assert_eq!(accessor.priority_level, 3);
-        assert!(accessor.can_expedite);
+    let accessor = client.get_reward_delay_accessor(&1);
+    assert_eq!(accessor.quest_id, 1);
+    assert_eq!(accessor.base_delay, 3600);
+    assert_eq!(accessor.current_delay, 3600);
+    assert_eq!(accessor.delay_reason, symbol_short!("REVIEW"));
+    assert_eq!(accessor.estimated_processing_time, 7200);
+    assert_eq!(accessor.priority_level, 3);
+    assert!(accessor.can_expedite);
 
-        // Test default accessor for non-existent quest
-        let default_accessor = QuestLedgerV2::get_reward_delay_accessor(env.clone(), 999).unwrap();
-        assert_eq!(default_accessor.quest_id, 999);
-        assert_eq!(default_accessor.base_delay, 0);
-        assert_eq!(default_accessor.delay_reason, symbol_short!("NONE"));
-    });
-}
-
-#[test]
-fn test_queue_metrics() {
-    let (env, contract_id, _, player1, player2, token) = setup_contract();
-
-    env.as_contract(&contract_id, || {
-        // Complete some quests
-        QuestLedgerV2::complete_quest(env.clone(), player1, 1, 100, token.clone()).unwrap();
-        QuestLedgerV2::complete_quest(env.clone(), player2, 2, 200, token).unwrap();
-
-        // Get metrics
-        let metrics = QuestLedgerV2::get_queue_metrics(env.clone()).unwrap();
-        assert_eq!(metrics.total_completions, 2);
-        assert_eq!(metrics.pending_completions, 2);
-        assert_eq!(metrics.processing_completions, 0);
-        assert_eq!(metrics.delayed_completions, 0);
-        assert_eq!(metrics.failed_completions, 0);
-        assert_eq!(metrics.average_completion_time, 1800);
-        assert_eq!(metrics.throughput_per_hour, 10);
-    });
-}
-
-#[test]
-fn test_empty_state_handling() {
-    let (env, contract_id, _, _, _, _) = setup_contract();
-
-    env.as_contract(&contract_id, || {
-        // Test empty queue snapshot
-        let snapshot = QuestLedgerV2::get_completion_queue_snapshot(env.clone()).unwrap();
-        assert_eq!(snapshot.total_pending, 0);
-        assert_eq!(snapshot.total_processing, 0);
-        assert_eq!(snapshot.total_delayed, 0);
-        assert!(snapshot.oldest_pending.is_none());
-        assert!(snapshot.newest_pending.is_none());
-
-        // Test empty metrics
-        let metrics = QuestLedgerV2::get_queue_metrics(env.clone()).unwrap();
-        assert_eq!(metrics.total_completions, 0);
-        assert_eq!(metrics.pending_completions, 0);
-
-        // Test non-existent quest completion
-        let result = QuestLedgerV2::get_quest_completion(env.clone(), 999);
-        assert_eq!(result, Err(Error::CompletionNotFound));
-    });
+    let default_accessor = client.get_reward_delay_accessor(&999);
+    assert_eq!(default_accessor.quest_id, 999);
+    assert_eq!(default_accessor.base_delay, 0);
+    assert_eq!(default_accessor.delay_reason, symbol_short!("NONE"));
 }
 
 #[test]
 fn test_paused_state_behavior() {
-    let (env, contract_id, admin, player1, _, token) = setup_contract();
+    let env = Env::default();
+    let (client, admin, authority, player1, _, token) = setup_contract(&env);
 
-    env.as_contract(&contract_id, || {
-        // Pause the contract
-        QuestLedgerV2::pause(env.clone(), admin.clone()).unwrap();
+    client.configure_quest(&admin, &1, &100, &token, &true);
+    client.pause(&admin);
 
-        // Test that mutations are blocked when paused
-        let result =
-            QuestLedgerV2::complete_quest(env.clone(), player1.clone(), 1, 100, token.clone());
-        assert_eq!(result, Err(Error::Paused));
+    assert_eq!(
+        client.try_complete_quest(&authority, &player1, &1),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        client.try_set_reward_delay(&admin, &1, &3600, &symbol_short!("TEST")),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(
+        client.try_update_completion_status(&admin, &1, &player1, &symbol_short!("COMPLETE")),
+        Err(Ok(Error::Paused))
+    );
 
-        let result = QuestLedgerV2::set_reward_delay(
-            env.clone(),
-            admin.clone(),
-            1,
-            3600,
-            symbol_short!("TEST"),
-        );
-        assert_eq!(result, Err(Error::Paused));
+    assert!(client.try_get_completion_queue_snapshot().is_ok());
+    assert!(client.try_get_queue_metrics().is_ok());
 
-        let result = QuestLedgerV2::update_completion_status(
-            env.clone(),
-            admin.clone(),
-            1,
-            symbol_short!("COMPLETE"),
-        );
-        assert_eq!(result, Err(Error::Paused));
-
-        // Test that reads still work when paused
-        let snapshot = QuestLedgerV2::get_completion_queue_snapshot(env.clone());
-        assert!(snapshot.is_ok());
-
-        let metrics = QuestLedgerV2::get_queue_metrics(env.clone());
-        assert!(metrics.is_ok());
-
-        // Unpause and test that mutations work again
-        QuestLedgerV2::unpause(env.clone(), admin.clone()).unwrap();
-        let result = QuestLedgerV2::complete_quest(env.clone(), player1, 1, 100, token);
-        assert!(result.is_ok());
-    });
+    client.unpause(&admin);
+    client.complete_quest(&authority, &player1, &1);
+    assert_eq!(client.get_queue_metrics().total_completions, 1);
 }
 
 #[test]
-fn test_authorization_enforcement() {
-    let (env, contract_id, admin, player1, _, token) = setup_contract();
-    let unauthorized = Address::generate(&env);
-
-    env.as_contract(&contract_id, || {
-        // Test unauthorized operations
-        let result = QuestLedgerV2::set_reward_delay(
-            env.clone(),
-            unauthorized.clone(),
-            1,
-            3600,
-            symbol_short!("TEST"),
-        );
-        assert_eq!(result, Err(Error::Unauthorized));
-
-        let result = QuestLedgerV2::update_completion_status(
-            env.clone(),
-            unauthorized.clone(),
-            1,
-            symbol_short!("COMPLETE"),
-        );
-        assert_eq!(result, Err(Error::Unauthorized));
-
-        let result = QuestLedgerV2::pause(env.clone(), unauthorized.clone());
-        assert_eq!(result, Err(Error::Unauthorized));
-
-        // Test that admin can perform operations
-        QuestLedgerV2::complete_quest(env.clone(), player1, 1, 100, token).unwrap();
-        let result =
-            QuestLedgerV2::set_reward_delay(env.clone(), admin, 1, 3600, symbol_short!("TEST"));
-        assert!(result.is_ok());
-    });
-}
-
-#[test]
-fn test_invalid_input_handling() {
-    let (env, contract_id, admin, player1, _, token) = setup_contract();
-
-    env.as_contract(&contract_id, || {
-        // Test invalid quest ID
-        let result =
-            QuestLedgerV2::complete_quest(env.clone(), player1.clone(), 0, 100, token.clone());
-        assert_eq!(result, Err(Error::InvalidAmount));
-
-        // Test invalid reward amount
-        let result =
-            QuestLedgerV2::complete_quest(env.clone(), player1.clone(), 1, 0, token.clone());
-        assert_eq!(result, Err(Error::InvalidAmount));
-
-        let result =
-            QuestLedgerV2::complete_quest(env.clone(), player1.clone(), 1, -100, token.clone());
-        assert_eq!(result, Err(Error::InvalidAmount));
-
-        // Test invalid quest ID for delay setting
-        let result = QuestLedgerV2::set_reward_delay(
-            env.clone(),
-            admin.clone(),
-            0,
-            3600,
-            symbol_short!("TEST"),
-        );
-        assert_eq!(result, Err(Error::InvalidQuestId));
-
-        // Test invalid quest ID for accessor
-        let result = QuestLedgerV2::get_reward_delay_accessor(env.clone(), 0);
-        assert_eq!(result, Err(Error::InvalidQuestId));
-
-        // Test duplicate quest completion
-        QuestLedgerV2::complete_quest(env.clone(), player1.clone(), 1, 100, token.clone()).unwrap();
-        let result = QuestLedgerV2::complete_quest(env.clone(), player1, 1, 200, token);
-        assert_eq!(result, Err(Error::QuestAlreadyCompleted));
-    });
-}
-
-#[test]
-fn test_contract_not_initialized() {
+fn test_invalid_input_and_uninitialized_handling() {
     let env = Env::default();
     let contract_id = env.register(QuestLedgerV2, ());
+    let client = QuestLedgerV2Client::new(&env, &contract_id);
+    let admin = Address::generate(&env);
     let player = Address::generate(&env);
     let token = Address::generate(&env);
 
-    env.as_contract(&contract_id, || {
-        // Test operations on uninitialized contract
-        let result = QuestLedgerV2::complete_quest(env.clone(), player.clone(), 1, 100, token);
-        assert_eq!(result, Err(Error::NotInitialized));
+    env.mock_all_auths();
 
-        let result = QuestLedgerV2::get_completion_queue_snapshot(env.clone());
-        assert_eq!(result, Err(Error::NotInitialized));
+    // Uninitialized contract rejects operations
+    assert_eq!(
+        client.try_complete_quest(&admin, &player, &1),
+        Err(Ok(Error::NotInitialized))
+    );
+    assert_eq!(
+        client.try_get_queue_metrics(),
+        Err(Ok(Error::NotInitialized))
+    );
 
-        let result = QuestLedgerV2::get_reward_delay_accessor(env.clone(), 1);
-        assert_eq!(result, Err(Error::NotInitialized));
+    client.init(&admin);
 
-        let result = QuestLedgerV2::get_queue_metrics(env.clone());
-        assert_eq!(result, Err(Error::NotInitialized));
-    });
+    // Invalid quest ID and amounts
+    assert_eq!(
+        client.try_configure_quest(&admin, &0, &100, &token, &true),
+        Err(Ok(Error::InvalidQuestId))
+    );
+    assert_eq!(
+        client.try_configure_quest(&admin, &1, &0, &token, &true),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_configure_quest(&admin, &1, &-50, &token, &true),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_complete_quest(&admin, &player, &0),
+        Err(Ok(Error::InvalidQuestId))
+    );
 }

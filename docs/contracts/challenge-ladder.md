@@ -19,6 +19,8 @@ pub fn init(env: Env, admin: Address) -> Result<(), Error>
 `Result<(), Error>`
 
 ### `set_bracket`
+Create or update a bracket and its health projection atomically (admin only).
+
 ```rust
 pub fn set_bracket(env: Env, admin: Address, bracket_id: u32, data: BracketData) -> Result<(), Error>
 ```
@@ -36,9 +38,11 @@ pub fn set_bracket(env: Env, admin: Address, bracket_id: u32, data: BracketData)
 
 `Result<(), Error>`
 
-### `set_bracket_health`
+### `update_bracket_health`
+Update health metrics for an existing bracket atomically (admin only).  Returns `Error::BracketNotFound` if the bracket has not been created yet so health records cannot exist independently of canonical bracket state.
+
 ```rust
-pub fn set_bracket_health(env: Env, admin: Address, bracket_id: u32, health: BracketHealthData) -> Result<(), Error>
+pub fn update_bracket_health(env: Env, admin: Address, bracket_id: u32, health: BracketHealthData) -> Result<(), Error>
 ```
 
 #### Parameters

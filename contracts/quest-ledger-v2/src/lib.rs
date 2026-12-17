@@ -9,18 +9,27 @@ pub mod storage;
 mod test;
 pub mod types;
 
+pub use types::QuestRewardConfig;
+
+use crate::storage::Storage;
+
 #[derive(Clone)]
 #[contracttype]
 pub enum DataKey {
     Admin,
     Initialized,
     Paused,
-    QuestCompletion(u64), // quest_id
+    /// Legacy quest-only completion key (kept for explicit migration)
+    QuestCompletion(u64),
     CompletionQueue,
     RewardDelay(u64), // quest_id
     QuestConfig(u64), // quest_id
     TotalQuests,
     QueueSnapshot(u64), // timestamp
+    /// Trusted authority permitted to attest and record quest completions
+    CompletionAuthority,
+    /// Canonical per-player completion key: (quest_id, player)
+    PlayerQuestCompletion(u64, Address),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -92,18 +101,78 @@ pub struct QuestLedgerV2;
 
 #[contractimpl]
 impl QuestLedgerV2 {
-    /// Initialize the contract with admin
+    /// Initialize the contract with admin (also initial completion authority)
     pub fn init(env: Env, admin: Address) -> Result<(), Error> {
         if env.storage().persistent().has(&DataKey::Initialized) {
             return Err(Error::AlreadyInitialized);
         }
 
         env.storage().persistent().set(&DataKey::Admin, &admin);
+        Storage::set_completion_authority(&env, &admin);
         env.storage().persistent().set(&DataKey::Initialized, &true);
         env.storage().persistent().set(&DataKey::Paused, &false);
-        env.storage().persistent().set(&DataKey::TotalQuests, &0u64);
+        Storage::set_total_quests(&env, 0);
 
         Ok(())
+    }
+
+    /// Set the trusted completion authority (admin only)
+    pub fn set_completion_authority(
+        env: Env,
+        admin: Address,
+        authority: Address,
+    ) -> Result<(), Error> {
+        Self::require_initialized(&env)?;
+        Self::require_admin(&env, &admin)?;
+        Self::require_not_paused(&env)?;
+
+        Storage::set_completion_authority(&env, &authority);
+        Ok(())
+    }
+
+    /// Get the currently configured completion authority
+    pub fn get_completion_authority(env: Env) -> Result<Address, Error> {
+        Self::require_initialized(&env)?;
+        Self::completion_authority(&env)
+    }
+
+    /// Configure authorized reward terms for a quest (admin only)
+    pub fn configure_quest(
+        env: Env,
+        admin: Address,
+        quest_id: u64,
+        reward_amount: i128,
+        reward_token: Address,
+        active: bool,
+    ) -> Result<(), Error> {
+        Self::require_initialized(&env)?;
+        Self::require_admin(&env, &admin)?;
+        Self::require_not_paused(&env)?;
+
+        if quest_id == 0 {
+            return Err(Error::InvalidQuestId);
+        }
+        if reward_amount <= 0 {
+            return Err(Error::InvalidAmount);
+        }
+
+        let config = QuestRewardConfig {
+            quest_id,
+            reward_amount,
+            reward_token,
+            active,
+        };
+        Storage::set_quest_config(&env, quest_id, &config);
+        Ok(())
+    }
+
+    /// Get the authorized quest reward configuration
+    pub fn get_quest_config(env: Env, quest_id: u64) -> Result<QuestRewardConfig, Error> {
+        Self::require_initialized(&env)?;
+        if quest_id == 0 {
+            return Err(Error::InvalidQuestId);
+        }
+        Storage::get_quest_config(&env, quest_id).ok_or(Error::QuestNotFound)
     }
 
     /// Pause the contract (admin only)
@@ -124,24 +193,35 @@ impl QuestLedgerV2 {
         Ok(())
     }
 
-    /// Record quest completion
+    /// Record quest completion for a player.
+    ///
+    /// Must be authorized by the configured completion authority. Reward terms
+    /// are loaded exclusively from the admin-configured `QuestRewardConfig`
+    /// rather than caller-supplied assertions.
     pub fn complete_quest(
         env: Env,
+        authority: Address,
         player: Address,
         quest_id: u64,
-        reward_amount: i128,
-        reward_token: Address,
     ) -> Result<(), Error> {
         Self::require_initialized(&env)?;
         Self::require_not_paused(&env)?;
+        Self::require_completion_authority(&env, &authority)?;
 
-        if quest_id == 0 || reward_amount <= 0 {
+        if quest_id == 0 {
+            return Err(Error::InvalidQuestId);
+        }
+
+        let config = Storage::get_quest_config(&env, quest_id).ok_or(Error::QuestNotFound)?;
+        if !config.active {
+            return Err(Error::QuestNotFound);
+        }
+        if config.reward_amount <= 0 {
             return Err(Error::InvalidAmount);
         }
 
-        // Check if quest already completed by this player
-        let completion_key = DataKey::QuestCompletion(quest_id);
-        if env.storage().persistent().has(&completion_key) {
+        // Check if quest is already completed by this specific player
+        if Storage::has_quest_completion(&env, quest_id, &player) {
             return Err(Error::QuestAlreadyCompleted);
         }
 
@@ -149,22 +229,37 @@ impl QuestLedgerV2 {
             quest_id,
             player: player.clone(),
             completed_at: env.ledger().timestamp(),
-            reward_amount,
-            reward_token,
+            reward_amount: config.reward_amount,
+            reward_token: config.reward_token,
             status: symbol_short!("PENDING"),
         };
 
-        env.storage().persistent().set(&completion_key, &completion);
+        Storage::set_player_quest_completion(&env, quest_id, &player, &completion);
 
         // Update total quests counter
-        let current_total: u64 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::TotalQuests)
-            .unwrap_or(0);
-        env.storage()
-            .persistent()
-            .set(&DataKey::TotalQuests, &(current_total + 1));
+        let current_total = Storage::get_total_quests(&env);
+        Storage::set_total_quests(&env, current_total.saturating_add(1));
+
+        Ok(())
+    }
+
+    /// Explicitly migrate a legacy `QuestCompletion(quest_id)` record to the
+    /// per-player `PlayerQuestCompletion(quest_id, player)` key (admin only).
+    pub fn migrate_legacy_completion(env: Env, admin: Address, quest_id: u64) -> Result<(), Error> {
+        Self::require_initialized(&env)?;
+        Self::require_admin(&env, &admin)?;
+
+        if quest_id == 0 {
+            return Err(Error::InvalidQuestId);
+        }
+
+        let legacy = Storage::get_legacy_quest_completion(&env, quest_id)
+            .ok_or(Error::CompletionNotFound)?;
+
+        if !Storage::has_player_quest_completion(&env, quest_id, &legacy.player) {
+            Storage::set_player_quest_completion(&env, quest_id, &legacy.player, &legacy);
+        }
+        Storage::remove_legacy_quest_completion(&env, quest_id);
 
         Ok(())
     }
@@ -190,14 +285,12 @@ impl QuestLedgerV2 {
             base_delay: delay_seconds,
             current_delay: delay_seconds,
             delay_reason: reason,
-            estimated_processing_time: delay_seconds + 3600, // Add 1 hour buffer
-            priority_level: 3,                               // Default medium priority
+            estimated_processing_time: delay_seconds.saturating_add(3600),
+            priority_level: 3, // Default medium priority
             can_expedite: true,
         };
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::RewardDelay(quest_id), &delay_accessor);
+        Storage::set_reward_delay(&env, quest_id, &delay_accessor);
 
         Ok(())
     }
@@ -207,18 +300,11 @@ impl QuestLedgerV2 {
         Self::require_initialized(&env)?;
 
         let current_time = env.ledger().timestamp();
-
-        // In a real implementation, we would iterate through all completions
-        // For this implementation, we'll return a basic snapshot
-        let total_quests: u64 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::TotalQuests)
-            .unwrap_or(0);
+        let total_quests = Storage::get_total_quests(&env);
 
         let snapshot = CompletionQueueSnapshot {
             timestamp: current_time,
-            total_pending: total_quests as u32, // Simplified
+            total_pending: total_quests as u32,
             total_processing: 0,
             total_delayed: 0,
             oldest_pending: if total_quests > 0 {
@@ -232,13 +318,10 @@ impl QuestLedgerV2 {
                 None
             },
             average_processing_time: 1800, // 30 minutes default
-            queue_health_score: if total_quests < 100 { 90 } else { 70 }, // Simple health calculation
+            queue_health_score: if total_quests < 100 { 90 } else { 70 },
         };
 
-        // Store snapshot for historical tracking
-        env.storage()
-            .persistent()
-            .set(&DataKey::QueueSnapshot(current_time), &snapshot);
+        Storage::set_queue_snapshot(&env, current_time, &snapshot);
 
         Ok(snapshot)
     }
@@ -254,11 +337,8 @@ impl QuestLedgerV2 {
             return Err(Error::InvalidQuestId);
         }
 
-        let delay_accessor = env
-            .storage()
-            .persistent()
-            .get(&DataKey::RewardDelay(quest_id))
-            .unwrap_or(RewardDelayAccessor {
+        let delay_accessor =
+            Storage::get_reward_delay(&env, quest_id).unwrap_or(RewardDelayAccessor {
                 quest_id,
                 base_delay: 0,
                 current_delay: 0,
@@ -271,42 +351,55 @@ impl QuestLedgerV2 {
         Ok(delay_accessor)
     }
 
-    /// Get quest completion details
-    pub fn get_quest_completion(env: Env, quest_id: u64) -> Result<QuestCompletion, Error> {
+    /// Get quest completion details for a specific (quest_id, player)
+    pub fn get_quest_completion(
+        env: Env,
+        quest_id: u64,
+        player: Address,
+    ) -> Result<QuestCompletion, Error> {
         Self::require_initialized(&env)?;
 
         if quest_id == 0 {
             return Err(Error::InvalidQuestId);
         }
 
-        env.storage()
-            .persistent()
-            .get(&DataKey::QuestCompletion(quest_id))
-            .ok_or(Error::CompletionNotFound)
+        Storage::get_quest_completion(&env, quest_id, &player).ok_or(Error::CompletionNotFound)
     }
 
-    /// Update completion status
+    /// Update completion status for a specific (quest_id, player)
     pub fn update_completion_status(
         env: Env,
         admin: Address,
         quest_id: u64,
+        player: Address,
         new_status: Symbol,
     ) -> Result<(), Error> {
         Self::require_initialized(&env)?;
         Self::require_admin(&env, &admin)?;
         Self::require_not_paused(&env)?;
 
-        let mut completion: QuestCompletion = env
-            .storage()
-            .persistent()
-            .get(&DataKey::QuestCompletion(quest_id))
-            .ok_or(Error::CompletionNotFound)?;
+        if quest_id == 0 {
+            return Err(Error::InvalidQuestId);
+        }
+
+        let (mut completion, from_legacy) =
+            if let Some(record) = Storage::get_player_quest_completion(&env, quest_id, &player) {
+                (record, false)
+            } else if let Some(legacy) = Storage::get_legacy_quest_completion(&env, quest_id) {
+                if legacy.player == player {
+                    (legacy, true)
+                } else {
+                    return Err(Error::CompletionNotFound);
+                }
+            } else {
+                return Err(Error::CompletionNotFound);
+            };
 
         completion.status = new_status;
-
-        env.storage()
-            .persistent()
-            .set(&DataKey::QuestCompletion(quest_id), &completion);
+        Storage::set_player_quest_completion(&env, quest_id, &player, &completion);
+        if from_legacy {
+            Storage::remove_legacy_quest_completion(&env, quest_id);
+        }
 
         Ok(())
     }
@@ -315,16 +408,11 @@ impl QuestLedgerV2 {
     pub fn get_queue_metrics(env: Env) -> Result<QueueMetrics, Error> {
         Self::require_initialized(&env)?;
 
-        let total_quests: u64 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::TotalQuests)
-            .unwrap_or(0);
+        let total_quests = Storage::get_total_quests(&env);
 
-        // Simplified metrics calculation
         Ok(QueueMetrics {
             total_completions: total_quests as u32,
-            pending_completions: (total_quests as u32).saturating_sub(0),
+            pending_completions: total_quests as u32,
             processing_completions: 0,
             delayed_completions: 0,
             failed_completions: 0,
@@ -342,8 +430,32 @@ impl QuestLedgerV2 {
     }
 
     fn require_admin(env: &Env, caller: &Address) -> Result<(), Error> {
-        let admin: Address = env.storage().persistent().get(&DataKey::Admin).unwrap();
+        caller.require_auth();
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
         if caller != &admin {
+            return Err(Error::Unauthorized);
+        }
+        Ok(())
+    }
+
+    fn completion_authority(env: &Env) -> Result<Address, Error> {
+        if let Some(authority) = Storage::get_completion_authority(env) {
+            return Ok(authority);
+        }
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)
+    }
+
+    fn require_completion_authority(env: &Env, caller: &Address) -> Result<(), Error> {
+        caller.require_auth();
+        let authority = Self::completion_authority(env)?;
+        if caller != &authority {
             return Err(Error::Unauthorized);
         }
         Ok(())
