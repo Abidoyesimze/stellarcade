@@ -3,6 +3,10 @@
 //! Routes prize payouts through a delay queue with stable, immutable payout
 //! identities. Exposes a route pressure summary, bounded queue enumeration,
 //! and a per-payout delay accessor for monitoring and frontend use.
+//!
+//! Note: Queue release (`release_payout`) only removes a mature entry from the
+//! delay queue; it does not transfer tokens and is not by itself evidence of a
+//! completed token transfer.
 
 #![no_std]
 #![allow(unexpected_cfgs)]
@@ -32,6 +36,7 @@ pub enum Error {
     PayoutNotFound = 7,
     PayoutAlreadyReleased = 8,
     IdOverflow = 9,
+    PayoutNotReleasable = 10,
 }
 
 const DEFAULT_DELAY_LEDGERS: u32 = 100;
@@ -201,11 +206,15 @@ impl PrizeRouterV2Contract {
         Ok(id)
     }
 
-    /// Release a pending payout by its immutable ID.
+    /// Release a mature pending payout by its immutable ID.
     ///
-    /// Rejects already-released IDs with `Error::PayoutAlreadyReleased` and
-    /// unknown IDs with `Error::PayoutNotFound`, ensuring retries never act on
-    /// another payout.
+    /// Rejects already-released IDs with `Error::PayoutAlreadyReleased`,
+    /// unknown IDs with `Error::PayoutNotFound`, and immature payouts whose
+    /// `release_after` ledger has not yet been reached with
+    /// `Error::PayoutNotReleasable`.
+    ///
+    /// Note: Queue release alone only removes the queued record and does not
+    /// execute or prove an underlying token transfer.
     pub fn release_payout(env: Env, admin: Address, payout_id: u64) -> Result<(), Error> {
         require_admin(&env, &admin)?;
         assert_not_paused(&env)?;
@@ -219,8 +228,14 @@ impl PrizeRouterV2Contract {
             return Err(Error::PayoutAlreadyReleased);
         }
 
-        if !env.storage().instance().has(&DataKey::Payout(payout_id)) {
-            return Err(Error::PayoutNotFound);
+        let entry: PayoutEntry = env
+            .storage()
+            .instance()
+            .get(&DataKey::Payout(payout_id))
+            .ok_or(Error::PayoutNotFound)?;
+
+        if env.ledger().sequence() < entry.release_after {
+            return Err(Error::PayoutNotReleasable);
         }
 
         let pending_ids: Vec<u64> = env

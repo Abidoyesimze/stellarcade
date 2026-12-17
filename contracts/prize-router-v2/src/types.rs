@@ -1,6 +1,10 @@
 use soroban_sdk::{contracttype, Address};
 
 /// Legacy pending payout entry (schema v1, without an immutable ID).
+///
+/// Releasing an entry from the queue marks its delay period satisfied and
+/// removes the record, but queue release alone is not evidence of a token
+/// transfer.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingPayout {

@@ -108,7 +108,7 @@ pub fn enqueue_payout(env: Env, admin: Address, recipient: Address, amount: i128
 `Result<u64, Error>`
 
 ### `release_payout`
-Release a pending payout by its immutable ID.  Rejects already-released IDs with `Error::PayoutAlreadyReleased` and unknown IDs with `Error::PayoutNotFound`, ensuring retries never act on another payout.
+Release a mature pending payout by its immutable ID.  Rejects already-released IDs with `Error::PayoutAlreadyReleased`, unknown IDs with `Error::PayoutNotFound`, and immature payouts whose `release_after` ledger has not yet been reached with `Error::PayoutNotReleasable`.  Note: Queue release alone only removes the queued record and does not execute or prove an underlying token transfer.
 
 ```rust
 pub fn release_payout(env: Env, admin: Address, payout_id: u64) -> Result<(), Error>

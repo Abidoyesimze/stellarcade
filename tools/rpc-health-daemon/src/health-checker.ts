@@ -33,8 +33,11 @@ export class HealthChecker {
   private requestTimeoutMs: number;
   private intervalHandle: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  private stopping = false;
   /** The currently executing check, used to prevent overlapping polls. */
   private inFlight: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
+  private activeRequests: Set<http.ClientRequest> = new Set();
   private requestId = 0;
   private lastLedgerSequence: number | null = null;
   private lastLedgerTimestamp: number | null = null;
@@ -53,30 +56,76 @@ export class HealthChecker {
   }
 
   start(): void {
-    if (this.running) {
+    if (this.running || this.stopping) {
       return;
     }
     this.running = true;
     this.triggerCheck();
-    this.intervalHandle = setInterval(() => this.triggerCheck(), this.intervalSec * 1000);
+    if (!this.stopping) {
+      this.intervalHandle = setInterval(() => this.triggerCheck(), this.intervalSec * 1000);
+    }
   }
 
-  async stop(): Promise<void> {
+  stop(deadlineMs?: number): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+
+    this.stopping = true;
+    this.running = false;
     if (this.intervalHandle) {
       clearInterval(this.intervalHandle);
       this.intervalHandle = null;
     }
-    this.running = false;
-    // Bounded stop: let an already-running check finish so its report and
-    // alerts are not lost, and so no timer survives the shutdown.
-    if (this.inFlight) {
-      await this.inFlight;
+
+    const inFlight = this.inFlight;
+    if (!inFlight) {
+      this.stopping = false;
+      this.stopPromise = null;
+      return Promise.resolve();
     }
+
+    this.stopPromise = (async () => {
+      try {
+        if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs >= 0) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            await Promise.race([
+              inFlight,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  this.abortActiveRequests();
+                  resolve();
+                }, deadlineMs);
+              }),
+            ]);
+          } finally {
+            if (timer !== null) {
+              clearTimeout(timer);
+            }
+          }
+        } else {
+          await inFlight;
+        }
+      } finally {
+        this.stopping = false;
+        this.stopPromise = null;
+      }
+    })();
+
+    return this.stopPromise;
   }
 
-  /** Fire a check unless one is already running. Keeps polls non-overlapping. */
+  private abortActiveRequests(): void {
+    for (const req of this.activeRequests) {
+      req.destroy(new Error('Shutdown deadline exceeded'));
+    }
+    this.activeRequests.clear();
+  }
+
+  /** Fire a check unless one is already running or shutdown has started. */
   private triggerCheck(): void {
-    if (this.inFlight) {
+    if (!this.running || this.stopping || this.inFlight) {
       return;
     }
     const check = this.runCheck()
@@ -218,6 +267,7 @@ export class HealthChecker {
           const statusCode = res.statusCode ?? 0;
           if (statusCode < 200 || statusCode >= 300) {
             res.resume();
+            this.activeRequests.delete(req);
             reject(new Error(`RPC HTTP error: ${statusCode}`));
             return;
           }
@@ -227,6 +277,7 @@ export class HealthChecker {
             data += chunk.toString();
           });
           res.on('end', () => {
+            this.activeRequests.delete(req);
             let parsed: unknown;
             try {
               parsed = JSON.parse(data);
@@ -243,9 +294,17 @@ export class HealthChecker {
         },
       );
 
-      req.on('error', (err) => reject(err));
+      this.activeRequests.add(req);
+      req.on('close', () => {
+        this.activeRequests.delete(req);
+      });
+      req.on('error', (err) => {
+        this.activeRequests.delete(req);
+        reject(err);
+      });
       req.on('timeout', () => {
         req.destroy();
+        this.activeRequests.delete(req);
         reject(new Error('Request timed out'));
       });
       req.write(payload);
