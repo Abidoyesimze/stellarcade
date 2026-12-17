@@ -29,6 +29,13 @@
 //! same auditable, caller-supplied-seed convention used by the coinflip
 //! streak and jackpot distributor contracts elsewhere in this experimental
 //! workspace, rather than a VRF/oracle (not available in this environment).
+//!
+//! Consequence: mine layouts are **not private**. `get_game_summary`
+//! exposes `board_hash`, and the derivation above is public, so a player
+//! can compute the whole layout before revealing and choose only safe
+//! tiles for a guaranteed profitable cashout. This contract is therefore
+//! experimental/accounting-only and must not custody real-value wagers
+//! until it is redesigned around oracle-backed secret randomness.
 
 #![no_std]
 #![allow(unexpected_cfgs)]
