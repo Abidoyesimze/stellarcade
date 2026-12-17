@@ -2,7 +2,6 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   MAX_INTERVAL_SEC,
   MAX_PORT,
@@ -11,8 +10,6 @@ import {
   validateCliOptions,
 } from './index.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 const pkgRoot = path.resolve(__dirname, '..');
 const distEntry = path.join(pkgRoot, 'dist', 'index.js');
 

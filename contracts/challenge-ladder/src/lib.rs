@@ -84,28 +84,6 @@ impl ChallengeLadder {
         Ok(())
     }
 
-    pub fn set_bracket(
-        env: Env,
-        admin: Address,
-        bracket_id: u32,
-        data: BracketData,
-    ) -> Result<(), Error> {
-        require_admin(&env, &admin)?;
-        storage::set_bracket_data(&env, bracket_id, &data);
-        Ok(())
-    }
-
-    pub fn set_bracket_health(
-        env: Env,
-        admin: Address,
-        bracket_id: u32,
-        health: BracketHealthData,
-    ) -> Result<(), Error> {
-        require_admin(&env, &admin)?;
-        storage::set_bracket_health_data(&env, bracket_id, &health);
-        Ok(())
-    }
-
     /// Returns a summary of bracket health including player counts and activity levels.
     pub fn bracket_health_summary(env: Env, bracket_id: u32) -> BracketHealthSummary {
         match storage::get_bracket_data(&env, bracket_id) {
@@ -215,15 +193,6 @@ impl ChallengeLadder {
         }
         Ok(())
     }
-}
-
-fn require_admin(env: &Env, admin: &Address) -> Result<(), Error> {
-    admin.require_auth();
-    let stored_admin = storage::get_admin(env).ok_or(Error::NotInitialized)?;
-    if stored_admin != *admin {
-        return Err(Error::Unauthorized);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

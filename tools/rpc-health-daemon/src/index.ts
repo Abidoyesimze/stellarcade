@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
 import { Command } from 'commander';
 import { HealthChecker } from './health-checker.js';
 import { Alerter, MetricsServer } from './alerter.js';
@@ -134,12 +132,7 @@ export function createProgram(): Command {
 }
 
 function isMainModule(): boolean {
-  if (!process.argv[1]) {
-    return false;
-  }
-  const currentFile = path.resolve(fileURLToPath(import.meta.url));
-  const invokedFile = path.resolve(process.argv[1]);
-  return currentFile === invokedFile;
+  return typeof require !== 'undefined' && require.main === module;
 }
 
 if (isMainModule()) {
