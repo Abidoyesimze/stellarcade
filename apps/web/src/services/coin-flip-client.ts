@@ -366,14 +366,15 @@ function bytesToHex(value: unknown): string {
   return Array.from(value as Uint8Array, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Reads the fulfilled randomness for a request via `get_result(request_id)`. */
+/** Reads coin flip's fulfilled randomness via `get_result(caller, request_id)`. */
 export async function getRandomResult(
   server: CoinFlipReadRpc,
-  config: Pick<CoinFlipConfig, "networkPassphrase">,
+  config: Pick<CoinFlipConfig, "networkPassphrase" | "contractId">,
   randomGeneratorId: string,
   requestId: bigint,
 ): Promise<FulfilledRandomness> {
   const raw = (await simulateRead(server, config, randomGeneratorId, "get_result", [
+    new Address(config.contractId).toScVal(),
     nativeToScVal(requestId, { type: "u64" }),
   ])) as Record<string, unknown>;
   return {

@@ -235,7 +235,10 @@ await step("Player balance changed by exactly payout - wager - fees", async () =
 });
 
 await step("Revealed seed matches its commitment and recomputes the result", async () => {
-  const entry = await simulateRead(randomGenerator, "get_result", [nativeToScVal(gameId, { type: "u64" })]);
+  const entry = await simulateRead(randomGenerator, "get_result", [
+    new Address(coinFlip).toScVal(),
+    nativeToScVal(gameId, { type: "u64" }),
+  ]);
   const seed = Buffer.from(entry.server_seed);
   assert(sha256(seed).equals(Buffer.from(entry.commitment)), "sha256(server_seed) != commitment");
   const recomputed = deriveResult(seed, gameId, BigInt(entry.max));

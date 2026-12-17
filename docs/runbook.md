@@ -357,9 +357,9 @@ From `contracts/random-generator/src/lib.rs`:
 | `init` | `pub fn init(env: Env, admin: Address, oracle: Address) -> Result<(), Error>` (`lib.rs:253`) — one-time; **no setter for `oracle` exists** |
 | `authorize` / `revoke` | `pub fn authorize(env: Env, admin: Address, caller: Address) -> Result<(), Error>` (`lib.rs:271` / `lib.rs:287`) |
 | `commit_seeds` | `pub fn commit_seeds(env: Env, oracle: Address, commitments: Vec<BytesN<32>>) -> Result<u32, Error>` (`lib.rs:304`) |
-| `fulfill_random` | `pub fn fulfill_random(env: Env, oracle: Address, request_id: u64, server_seed: BytesN<32>) -> Result<(), Error>` (`lib.rs:471`) |
+| `fulfill_random` | `pub fn fulfill_random(env: Env, oracle: Address, caller: Address, request_id: u64, server_seed: BytesN<32>) -> Result<(), Error>` (`lib.rs:499`) |
 | `get_commitment_queue_len` | `pub fn get_commitment_queue_len(env: Env) -> u32` (`lib.rs:341`) |
-| `get_result` | `pub fn get_result(env: Env, request_id: u64) -> Result<FulfilledEntry, Error>` (`lib.rs:625`) |
+| `get_result` | `pub fn get_result(env: Env, caller: Address, request_id: u64) -> Result<FulfilledEntry, Error>` (`lib.rs:661`) |
 | `get_config` | `pub fn get_config(env: Env) -> Result<GeneratorConfig, Error>` (`lib.rs:689`) |
 
 Backend API used here: `GET /api/health`, `GET /api/health/deep`
