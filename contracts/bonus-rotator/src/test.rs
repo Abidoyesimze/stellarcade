@@ -147,7 +147,10 @@ fn rejects_out_of_range_bonus_bps() {
     );
     // The upper bound itself is allowed.
     client.set_active_cycle(&admin, &1, &MAX_BONUS_BPS, &0, &100);
-    assert_eq!(client.active_bonus_cycle_snapshot().bonus_bps, MAX_BONUS_BPS);
+    assert_eq!(
+        client.active_bonus_cycle_snapshot().bonus_bps,
+        MAX_BONUS_BPS
+    );
 }
 
 #[test]
@@ -211,7 +214,10 @@ fn window_is_half_open_start_inclusive_end_exclusive() {
     client.set_active_cycle(&admin, &2, &300, &100, &600);
 
     set_now(&env, 99);
-    assert_eq!(client.active_bonus_cycle_snapshot().state, CycleState::Scheduled);
+    assert_eq!(
+        client.active_bonus_cycle_snapshot().state,
+        CycleState::Scheduled
+    );
 
     set_now(&env, 100);
     let at_start = client.active_bonus_cycle_snapshot();
