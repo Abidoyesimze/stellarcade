@@ -3,7 +3,7 @@
 use super::*;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
-    token::StellarAssetClient,
+    token::{StellarAssetClient, TokenClient},
     Address, Bytes, BytesN, Env,
 };
 
@@ -26,6 +26,8 @@ struct Setup<'a> {
     admin: Address,
     voter1: Address,
     voter2: Address,
+    token_addr: Address,
+    token_sac: StellarAssetClient<'a>,
 }
 
 fn setup(env: &Env) -> Setup<'_> {
@@ -53,6 +55,8 @@ fn setup(env: &Env) -> Setup<'_> {
         admin,
         voter1,
         voter2,
+        token_addr,
+        token_sac,
     }
 }
 
@@ -703,4 +707,33 @@ fn test_full_governance_lifecycle() {
         .set_sequence_number(env.ledger().sequence() + 51);
     s.gov_client.execute(&1u64, &payload);
     assert_eq!(s.gov_client.get_proposal(&1u64).state, STATE_EXECUTED);
+}
+
+#[test]
+fn test_vote_weight_is_not_reused_after_token_transfer() {
+    let env = Env::default();
+    let s = setup(&env);
+    env.mock_all_auths();
+
+    let proposer = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let payload = hash(&env, b"action:token-transfer-vote");
+    s.gov_client.propose(&proposer, &44u64, &payload);
+
+    s.gov_client.vote(&44u64, &s.voter1, &true);
+    let proposal = s.gov_client.get_proposal(&44u64);
+    assert_eq!(proposal.for_votes, 1000);
+
+    TokenClient::new(&env, &s.token_addr).transfer(
+        &s.voter1,
+        &receiver,
+        &1000i128,
+    );
+
+    let repeated = s.gov_client.try_vote(&44u64, &s.voter1, &false);
+    assert_eq!(repeated, Err(Ok(Error::AlreadyVoted)));
+
+    s.gov_client.vote(&44u64, &receiver, &true);
+    let proposal_after_transfer = s.gov_client.get_proposal(&44u64);
+    assert_eq!(proposal_after_transfer.for_votes, 2000);
 }

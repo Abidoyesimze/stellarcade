@@ -3,6 +3,7 @@
 use super::*;
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::Env;
+use soroban_sdk::testutils::Ledger;
 
 fn setup(
     env: &Env,
@@ -449,4 +450,28 @@ fn test_game_summary_missing() {
     assert_eq!(summary.total_pot, 0);
     assert_eq!(summary.winner_count, 0);
     assert_eq!(summary.player_count, 0);
+}
+
+#[test]
+fn test_betting_closes_before_prediction_window_ends() {
+    let env = Env::default();
+    let (client, _, _, _, _) = setup(&env);
+    env.mock_all_auths();
+
+    let game_id: u64 = 909;
+    let first = Address::generate(&env);
+    client.place_prediction(&first, &COLOR_RED, &100i128, &game_id);
+
+    env.ledger().set_sequence_number(
+        env.ledger().sequence() + PREDICTION_WINDOW_LEDGERS,
+    );
+
+    let late = Address::generate(&env);
+    let result = client.try_place_prediction(&late, &COLOR_BLUE, &100i128, &game_id);
+    assert_eq!(result, Err(Ok(Error::BettingClosed)));
+
+    client.resolve_prediction(&game_id, &COLOR_RED);
+    let game = client.get_game(&game_id).unwrap();
+    assert_eq!(game.winning_color, COLOR_RED);
+    assert_eq!(game.winner_count, 1);
 }

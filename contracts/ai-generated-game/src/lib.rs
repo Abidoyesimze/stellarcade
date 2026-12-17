@@ -1,7 +1,7 @@
 #![no_std]
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env,
-    String,
+    String, Vec,
 };
 
 // ---------------------------------------------------------------------------
@@ -58,6 +58,7 @@ pub enum DataKey {
     Game(u64),
     // Maps (game_id, player_address) to boolean indicator of reward status
     Reward(u64, Address),
+    Participants(u64),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,6 +89,7 @@ pub enum Error {
     InvalidStatus = 6,
     RewardAlreadyClaimed = 7,
     NoReward = 8,
+    WinnerNotParticipant = 9,
 }
 
 // ── Events ────────────────────────────────────────────────────────
@@ -221,10 +223,21 @@ impl AIGeneratedGameContract {
 
         if state.status == GameStatus::Created {
             state.status = GameStatus::InProgress;
-            env.storage().persistent().set(&game_key, &state);
         } else if state.status != GameStatus::InProgress {
             return Err(Error::InvalidStatus);
         }
+
+        let participants_key = DataKey::Participants(game_id);
+        let mut participants: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&participants_key)
+            .unwrap_or(Vec::new(&env));
+        if !participants.contains(&player) {
+            participants.push_back(player.clone());
+        }
+        env.storage().persistent().set(&participants_key, &participants);
+        env.storage().persistent().set(&game_key, &state);
 
         MovePlayed {
             game_id,
@@ -263,6 +276,19 @@ impl AIGeneratedGameContract {
 
         if state.status == GameStatus::Resolved {
             return Err(Error::InvalidStatus);
+        }
+        if state.status != GameStatus::InProgress {
+            return Err(Error::InvalidStatus);
+        }
+        if let Some(ref winner_address) = winner {
+            let participants: Vec<Address> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::Participants(game_id))
+                .unwrap_or(Vec::new(&env));
+            if !participants.contains(winner_address) {
+                return Err(Error::WinnerNotParticipant);
+            }
         }
 
         state.status = GameStatus::Resolved;
@@ -513,5 +539,90 @@ mod test {
         assert_eq!(snap.prompt_hash, config_hash);
         assert_eq!(snap.winner, Some(player));
         assert!(snap.has_winner);
+    }
+
+    #[test]
+    fn test_resolution_rejects_unauthorized_oracle() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(AIGeneratedGameContract, ());
+        let client = AIGeneratedGameContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let unauthorized = Address::generate(&env);
+        let reward_system = Address::generate(&env);
+
+        client.init(&admin, &oracle, &reward_system);
+        client.create_ai_game(&admin, &1u64, &BytesN::from_array(&env, &[1u8; 32]));
+
+        let result = client.try_resolve_ai_game(
+            &unauthorized,
+            &1u64,
+            &String::from_str(&env, "fake"),
+            &None,
+        );
+        assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    }
+
+    #[test]
+    fn test_resolution_rejects_winner_who_never_submitted_move() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(AIGeneratedGameContract, ());
+        let client = AIGeneratedGameContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let reward_system = Address::generate(&env);
+        let outsider = Address::generate(&env);
+
+        client.init(&admin, &oracle, &reward_system);
+        client.create_ai_game(&admin, &1u64, &BytesN::from_array(&env, &[1u8; 32]));
+        client.submit_ai_move(
+            &Address::generate(&env),
+            &1u64,
+            &String::from_str(&env, "valid move"),
+        );
+
+        let result = client.try_resolve_ai_game(
+            &oracle,
+            &1u64,
+            &String::from_str(&env, "outcome"),
+            &Some(outsider),
+        );
+        assert_eq!(result, Err(Ok(Error::WinnerNotParticipant)));
+    }
+
+    #[test]
+    fn test_repeated_resolution_and_reward_claim_are_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(AIGeneratedGameContract, ());
+        let client = AIGeneratedGameContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let reward_system = Address::generate(&env);
+        let player = Address::generate(&env);
+
+        client.init(&admin, &oracle, &reward_system);
+        client.create_ai_game(&admin, &1u64, &BytesN::from_array(&env, &[3u8; 32]));
+        client.submit_ai_move(&player, &1u64, &String::from_str(&env, "move"));
+        client.resolve_ai_game(
+            &oracle,
+            &1u64,
+            &String::from_str(&env, "win"),
+            &Some(player.clone()),
+        );
+
+        let repeated_resolution = client.try_resolve_ai_game(
+            &oracle,
+            &1u64,
+            &String::from_str(&env, "win again"),
+            &Some(player.clone()),
+        );
+        assert_eq!(repeated_resolution, Err(Ok(Error::InvalidStatus)));
+
+        client.claim_ai_reward(&player, &1u64);
+        let repeated_claim = client.try_claim_ai_reward(&player, &1u64);
+        assert_eq!(repeated_claim, Err(Ok(Error::RewardAlreadyClaimed)));
     }
 }

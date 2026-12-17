@@ -697,3 +697,72 @@ fn test_secret_always_in_range() {
         assert_eq!(game.secret, secret);
     }
 }
+
+#[test]
+fn test_interleaved_games_preserve_independent_bankroll_and_payout_deltas() {
+    let env = Env::default();
+    let s = setup(&env);
+    env.mock_all_auths();
+
+    let winner = Address::generate(&env);
+    let loser = Address::generate(&env);
+    s.token_sac.mint(&winner, &1_000);
+    s.token_sac.mint(&loser, &1_000);
+
+    s.ng_client
+        .start_game(&winner, &1u32, &2u32, &100i128, &310u64);
+    s.ng_client
+        .start_game(&loser, &1u32, &2u32, &100i128, &311u64);
+
+    let winner_seed = make_seed(&env, 1);
+    let loser_seed = make_seed(&env, 2);
+    let winner_secret = secret_for_seed(&env, &winner_seed, 310u64, 1u32, 2u32);
+    let loser_secret = secret_for_seed(&env, &loser_seed, 311u64, 1u32, 2u32);
+    s.ng_client.submit_guess(&310u64, &winner_secret);
+    s.ng_client.submit_guess(&311u64, &(if loser_secret == 1u32 { 2u32 } else { 1u32 }));
+
+    s.rng_client
+        .fulfill_random(&s.oracle, &s.ng_id, &310u64, &winner_seed);
+    s.rng_client
+        .fulfill_random(&s.oracle, &s.ng_id, &311u64, &loser_seed);
+
+    s.ng_client.resolve_game(&310u64);
+    s.ng_client.resolve_game(&311u64);
+
+    let winning_game = s.ng_client.get_game(&310u64);
+    let losing_game = s.ng_client.get_game(&311u64);
+    assert_eq!(winning_game.status, GameStatus::Won);
+    assert_eq!(losing_game.status, GameStatus::Lost);
+    assert_eq!(tc(&env, &s.token_addr).balance(&winner), 1_000 - 100 + winning_game.payout);
+    assert_eq!(tc(&env, &s.token_addr).balance(&loser), 1_000 - 100);
+}
+
+#[test]
+fn test_failed_payout_rolls_back_game_state_and_wager() {
+    let env = Env::default();
+    let s = setup(&env);
+    env.mock_all_auths();
+
+    let player = Address::generate(&env);
+    s.token_sac.mint(&player, &1_000);
+
+    let game_id: u64 = 320;
+    let seed = make_seed(&env, 7);
+    let secret = secret_for_seed(&env, &seed, game_id, 1u32, 2u32);
+    s.ng_client
+        .start_game(&player, &1u32, &2u32, &100i128, &game_id);
+    s.ng_client.submit_guess(&game_id, &secret);
+    s.rng_client
+        .fulfill_random(&s.oracle, &s.ng_id, &game_id, &seed);
+
+    let contract_balance = tc(&env, &s.token_addr).balance(&s.ng_id);
+    tc(&env, &s.token_addr).transfer(&s.ng_id, &s.admin, &contract_balance);
+
+    let result = s.ng_client.try_resolve_game(&game_id);
+    assert!(result.is_err());
+
+    let game = s.ng_client.get_game(&game_id);
+    assert_eq!(game.status, GameStatus::Guessed);
+    assert_eq!(game.payout, 0);
+    assert_eq!(tc(&env, &s.token_addr).balance(&player), 900);
+}
