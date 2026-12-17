@@ -3,8 +3,9 @@
  * Read-only verification for the testnet deployment manifest (issue #1586).
  *
  * Confirms that the manifest, README, and environment examples agree, and that
- * every configured on-chain address has a readable contract spec. No
- * transaction is submitted and no secret is read.
+ * every configured on-chain address has a readable contract spec, and that the
+ * game contracts are initialized. No transaction is submitted and no secret is
+ * read.
  */
 
 import fs from 'node:fs';
@@ -16,6 +17,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 
 const STALE_IDS = new Set([
+  'CDP77TELLHACC46EHR3N4ISRWJME446AGK5RM7D4D42YKDCB4LXICKTE',
+  'CAMYBISVQSSVJ3EPAZQWKPTTPGTYY5XIS2BZAG4TYFWTUKHQNPVXAV4O',
   'CD2JPFUCKNDMA3OVYVQOAELTMR5VQPMAA6J6GJYQE2SQFNGKCBSSOKG5',
   'CD3VAX3DZEGWEMMPK35MYPS43HMFTNHZK5SY22JLEHHENXJATWP4HJY5',
 ]);
@@ -48,6 +51,26 @@ function contractReadable(id, label) {
   check(ok, `${label} ${id}: contract found on testnet`);
   if (!ok) {
     const detail = output.trim().split('\n').slice(-1)[0] || 'no output from stellar CLI';
+    console.log(`     ${detail}`);
+  }
+}
+
+// get_config fails on a contract that was deployed but never initialized. It is
+// only simulated, so the all-zero public key is enough as the source account.
+const READ_ONLY_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+
+function contractInitialized(id, label) {
+  const result = spawnSync(
+    'stellar',
+    [
+      'contract', 'invoke', '--id', id, '--network', 'testnet',
+      '--source-account', READ_ONLY_SOURCE, '--send', 'no', '--', 'get_config',
+    ],
+    { encoding: 'utf8' },
+  );
+  check(result.status === 0, `${label} ${id}: contract is initialized`);
+  if (result.status !== 0) {
+    const detail = `${result.stderr || ''}`.trim().split('\n')[0] || 'no output from stellar CLI';
     console.log(`     ${detail}`);
   }
 }
@@ -101,6 +124,9 @@ if (stellarCheck.status !== 0) {
     ['nativeToken', manifest.nativeToken],
   ]) {
     if (id) contractReadable(id, label);
+  }
+  for (const label of ['coinFlip', 'randomGenerator']) {
+    if (configured[label]) contractInitialized(configured[label], label);
   }
 }
 

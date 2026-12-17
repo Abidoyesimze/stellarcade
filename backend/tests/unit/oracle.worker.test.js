@@ -129,8 +129,9 @@ describe('oracle worker — fulfilment', () => {
     expect(fulfils).toHaveLength(1);
     expect(fulfils[0].contractId).toBe(RNG_ID);
     expect(fulfils[0].args[0]).toBe(ORACLE.publicKey());
-    expect(fulfils[0].args[1]).toBe(42n);
-    expect(Buffer.from(fulfils[0].args[2]).equals(seed)).toBe(true);
+    expect(fulfils[0].args[1]).toBe(COIN_FLIP_ID);
+    expect(fulfils[0].args[2]).toBe(42n);
+    expect(Buffer.from(fulfils[0].args[3]).equals(seed)).toBe(true);
 
     const resolves = invokeCalls(soroban, 'resolve_bet');
     expect(resolves).toEqual([{ contractId: COIN_FLIP_ID, args: [42n] }]);
@@ -273,7 +274,7 @@ describe('oracle worker — fulfilment', () => {
     await makeOracle(soroban).processRequests();
 
     const fulfils = invokeCalls(soroban, 'fulfill_random');
-    expect(fulfils.map((c) => c.args[1])).toEqual([1n]);
+    expect(fulfils.map((c) => c.args[2])).toEqual([1n]);
   });
 });
 
@@ -306,7 +307,7 @@ describe('oracle worker — restart', () => {
     expect(query.cursor).toBe('ev-1');
     expect(query.startLedger).toBeUndefined();
     expect(after.getLatestLedger).not.toHaveBeenCalled();
-    expect(invokeCalls(after, 'fulfill_random').map((c) => c.args[1])).toEqual([2n]);
+    expect(invokeCalls(after, 'fulfill_random').map((c) => c.args[2])).toEqual([2n]);
   });
 
   test('replaying an already revealed request does not fulfil it again', async () => {
