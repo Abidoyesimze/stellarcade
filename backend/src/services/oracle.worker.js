@@ -121,8 +121,7 @@ const resolveConfig = (options = {}) => {
     // A process-unique owner id so a stale lease is always distinguishable
     // from the live holder (#1578).
     leaseOwner: options.leaseOwner || `${process.pid}:${crypto.randomUUID()}`,
-    leaseTtlMs:
-      Number.isInteger(leaseTtlMs) && leaseTtlMs > 0 ? leaseTtlMs : DEFAULT_LEASE_TTL_MS,
+    leaseTtlMs: Number.isInteger(leaseTtlMs) && leaseTtlMs > 0 ? leaseTtlMs : DEFAULT_LEASE_TTL_MS,
   };
 };
 
@@ -212,13 +211,14 @@ const createOracle = (options = {}) => {
     return count;
   };
 
-  const fulfil = async (seedRow, requestId) => {
+  const fulfil = async (seedRow, requestId, caller) => {
     try {
       const { txHash } = await soroban.invoke(
         rngContractId,
         'fulfill_random',
         [
           oracleAddress(),
+          new StellarSdk.Address(caller).toScVal(),
           u64(requestId),
           StellarSdk.xdr.ScVal.scvBytes(Buffer.from(seedRow.seed, 'hex')),
         ],
@@ -284,7 +284,7 @@ const createOracle = (options = {}) => {
     }
 
     if (seedRow.status !== 'revealed') {
-      await fulfil(seedRow, requestId);
+      await fulfil(seedRow, requestId, caller);
     }
 
     const game = gameRegistry[caller];
@@ -382,8 +382,7 @@ const startOracleWorker = (options = {}) => {
   const pollIntervalMs =
     Number(options.pollIntervalMs || process.env.ORACLE_POLL_INTERVAL_MS) ||
     DEFAULT_POLL_INTERVAL_MS;
-  const shutdownDeadlineMs =
-    Number(options.shutdownDeadlineMs) || DEFAULT_SHUTDOWN_DEADLINE_MS;
+  const shutdownDeadlineMs = Number(options.shutdownDeadlineMs) || DEFAULT_SHUTDOWN_DEADLINE_MS;
 
   let stopped = false;
   let timer = null;

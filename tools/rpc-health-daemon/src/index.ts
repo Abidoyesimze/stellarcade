@@ -4,8 +4,25 @@ import { Command } from 'commander';
 import { HealthChecker } from './health-checker.js';
 import { Alerter, MetricsServer } from './alerter.js';
 
+export const MIN_INTERVAL_SEC = 1;
+// Maximum whole seconds whose millisecond value fits in Node's 32-bit signed timer limit (2^31 - 1 ms).
+export const MAX_INTERVAL_SEC = 2_147_483;
+export const MIN_PORT = 1;
+export const MAX_PORT = 65_535;
+
+const COMPLETE_UNSIGNED_INT_RE = /^[0-9]+$/;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000;
+
+export interface ValidatedCliConfig {
+  rpcUrl: string;
+  redactedRpcUrl: string;
+  intervalSec: number;
+  port: number;
+}
+
 export interface DaemonOptions {
   rpcUrl: string;
+  redactedRpcUrl?: string;
   intervalSec: number;
   port: number;
   staleAfterSec?: number;
@@ -22,11 +39,87 @@ export interface DaemonHandle {
   shutdown: (signal?: string) => Promise<void>;
 }
 
-const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000;
+export function parseBoundedInteger(
+  rawValue: string,
+  flagName: string,
+  min: number,
+  max: number,
+): number {
+  if (typeof rawValue !== 'string' || !COMPLETE_UNSIGNED_INT_RE.test(rawValue)) {
+    throw new Error(
+      `Invalid ${flagName} value "${rawValue}": must be a complete integer between ${min} and ${max}`,
+    );
+  }
+
+  const parsed = Number(rawValue);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(
+      `Invalid ${flagName} value "${rawValue}": must be an integer between ${min} and ${max}`,
+    );
+  }
+
+  return parsed;
+}
+
+export function redactUrlCredentials(url: URL): string {
+  const sanitized = new URL(url.toString());
+  sanitized.username = '';
+  sanitized.password = '';
+  return sanitized.toString();
+}
+
+export function validateRpcUrl(rawUrl: string): { rpcUrl: string; redactedRpcUrl: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(
+      'Invalid --rpc-url: must be a valid HTTP or HTTPS URL (e.g. https://soroban-testnet.stellar.org)',
+    );
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(
+      `Invalid --rpc-url scheme "${parsed.protocol}": only http: and https: URLs are supported`,
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new Error('Invalid --rpc-url: URL must include a hostname');
+  }
+
+  return {
+    rpcUrl: parsed.toString(),
+    redactedRpcUrl: redactUrlCredentials(parsed),
+  };
+}
+
+export function validateCliOptions(opts: {
+  rpcUrl: string;
+  intervalSec: string;
+  port: string;
+}): ValidatedCliConfig {
+  const { rpcUrl, redactedRpcUrl } = validateRpcUrl(opts.rpcUrl);
+  const intervalSec = parseBoundedInteger(
+    opts.intervalSec,
+    '--interval-sec',
+    MIN_INTERVAL_SEC,
+    MAX_INTERVAL_SEC,
+  );
+  const port = parseBoundedInteger(opts.port, '--port', MIN_PORT, MAX_PORT);
+
+  return {
+    rpcUrl,
+    redactedRpcUrl,
+    intervalSec,
+    port,
+  };
+}
 
 export async function runDaemon(options: DaemonOptions): Promise<DaemonHandle> {
   const {
     rpcUrl,
+    redactedRpcUrl,
     intervalSec,
     port,
     staleAfterSec = Math.max(intervalSec * 3, 15),
@@ -112,7 +205,7 @@ export async function runDaemon(options: DaemonOptions): Promise<DaemonHandle> {
   }
 
   if (!shuttingDown) {
-    console.log(`[rpc-health-daemon] Monitoring ${rpcUrl}`);
+    console.log(`[rpc-health-daemon] Monitoring ${redactedRpcUrl ?? rpcUrl}`);
     console.log(`[rpc-health-daemon] Health check interval: ${intervalSec}s`);
     console.log(`[rpc-health-daemon] Metrics server listening on port ${metricsServer.getPort()}`);
     healthChecker.start();
@@ -126,9 +219,7 @@ export async function runDaemon(options: DaemonOptions): Promise<DaemonHandle> {
   };
 }
 
-const isMainModule = typeof require !== 'undefined' && require.main === module;
-
-if (isMainModule) {
+export function createProgram(): Command {
   const program = new Command();
 
   program
@@ -144,48 +235,62 @@ if (isMainModule) {
       'Maximum milliseconds to wait for shutdown drain',
       String(DEFAULT_SHUTDOWN_TIMEOUT_MS),
     )
-    .action(async (opts) => {
-      const rpcUrl: string = opts.rpcUrl;
-      const intervalSec: number = parseInt(opts.intervalSec, 10);
-      const port: number = parseInt(opts.port, 10);
-      const staleAfterSec: number | undefined =
-        opts.staleAfterSec !== undefined ? parseInt(opts.staleAfterSec, 10) : undefined;
-      const shutdownTimeoutMs: number = parseInt(opts.shutdownTimeoutMs, 10);
+    .action(
+      async (opts: {
+        rpcUrl: string;
+        intervalSec: string;
+        port: string;
+        staleAfterSec?: string;
+        shutdownTimeoutMs: string;
+      }) => {
+        let config: ValidatedCliConfig;
+        let staleAfterSec: number | undefined;
+        let shutdownTimeoutMs: number;
+        try {
+          config = validateCliOptions(opts);
+          staleAfterSec =
+            opts.staleAfterSec !== undefined
+              ? parseBoundedInteger(opts.staleAfterSec, '--stale-after-sec', 1, MAX_INTERVAL_SEC)
+              : undefined;
+          shutdownTimeoutMs = parseBoundedInteger(
+            opts.shutdownTimeoutMs,
+            '--shutdown-timeout-ms',
+            1,
+            2_147_483_647,
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.error(`Error: ${message}`);
+          process.exit(1);
+        }
 
-      if (isNaN(intervalSec) || intervalSec <= 0) {
-        console.error('Error: --interval-sec must be a positive integer');
-        process.exit(1);
-      }
-      if (isNaN(port) || port < 0 || port > 65535) {
-        console.error('Error: --port must be an integer between 0 and 65535');
-        process.exit(1);
-      }
-      if (staleAfterSec !== undefined && (isNaN(staleAfterSec) || staleAfterSec <= 0)) {
-        console.error('Error: --stale-after-sec must be a positive integer');
-        process.exit(1);
-      }
-      if (isNaN(shutdownTimeoutMs) || shutdownTimeoutMs <= 0) {
-        console.error('Error: --shutdown-timeout-ms must be a positive integer');
-        process.exit(1);
-      }
+        try {
+          await runDaemon({
+            rpcUrl: config.rpcUrl,
+            redactedRpcUrl: config.redactedRpcUrl,
+            intervalSec: config.intervalSec,
+            port: config.port,
+            staleAfterSec,
+            shutdownTimeoutMs,
+            registerSignals: true,
+            onShutdownComplete: (code) => process.exit(code),
+          });
+        } catch (err) {
+          console.error(
+            `[rpc-health-daemon] Failed to start: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          process.exit(1);
+        }
+      },
+    );
 
-      try {
-        await runDaemon({
-          rpcUrl,
-          intervalSec,
-          port,
-          staleAfterSec,
-          shutdownTimeoutMs,
-          registerSignals: true,
-          onShutdownComplete: (code) => process.exit(code),
-        });
-      } catch (err) {
-        console.error(
-          `[rpc-health-daemon] Failed to start: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        process.exit(1);
-      }
-    });
+  return program;
+}
 
-  program.parse();
+function isMainModule(): boolean {
+  return typeof require !== 'undefined' && require.main === module;
+}
+
+if (isMainModule()) {
+  createProgram().parse();
 }
