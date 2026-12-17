@@ -322,6 +322,7 @@ class PayloadTooLargeError extends Error {
 
 export class LatencyProxy {
   private server: http.Server | null = null;
+  private readonly activeControllers: Set<AbortController> = new Set();
   private readonly config: ValidatedProxyConfig;
   private readonly rng: RandomSource;
   private requestSequence = 0;
@@ -373,11 +374,16 @@ export class LatencyProxy {
   }
 
   stop(): Promise<void> {
+    for (const controller of this.activeControllers) {
+      controller.abort();
+    }
+    this.activeControllers.clear();
     return new Promise((resolve, reject) => {
       if (!this.server) return resolve();
       const srv = this.server;
       this.server = null;
       srv.close((err) => (err ? reject(err) : resolve()));
+      srv.closeAllConnections?.();
     });
   }
 
@@ -491,6 +497,7 @@ export class LatencyProxy {
     }
 
     const controller = new AbortController();
+    this.activeControllers.add(controller);
     const timeoutId = setTimeout(() => controller.abort(), this.config.upstreamTimeoutMs);
 
     try {
@@ -502,23 +509,28 @@ export class LatencyProxy {
       });
       const text = await upstream.text();
       const contentType = upstream.headers.get('content-type') ?? 'application/json';
-      res.writeHead(upstream.status, { 'Content-Type': contentType });
-      res.end(text);
+      if (!res.writableEnded) {
+        res.writeHead(upstream.status, { 'Content-Type': contentType });
+        res.end(text);
+      }
     } catch (err) {
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
-      if (isTimeout) {
-        this.sendSyntheticError(res, 504, parsed, -32002, 'Upstream request timed out');
-      } else {
-        this.sendSyntheticError(
-          res,
-          502,
-          parsed,
-          -32001,
-          `Upstream unreachable: ${(err as Error).message}`,
-        );
+      if (!res.writableEnded) {
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
+        if (isTimeout) {
+          this.sendSyntheticError(res, 504, parsed, -32002, 'Upstream request timed out');
+        } else {
+          this.sendSyntheticError(
+            res,
+            502,
+            parsed,
+            -32001,
+            `Upstream unreachable: ${(err as Error).message}`,
+          );
+        }
       }
     } finally {
       clearTimeout(timeoutId);
+      this.activeControllers.delete(controller);
     }
   }
 }

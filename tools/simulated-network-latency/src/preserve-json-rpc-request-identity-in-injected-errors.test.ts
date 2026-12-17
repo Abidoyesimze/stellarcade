@@ -21,7 +21,13 @@ async function startUpstreamServer(
   const handle = {
     url: `http://127.0.0.1:${port}`,
     stop: () =>
-      new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+      new Promise<void>((resolve, reject) => {
+        if (!server.listening) {
+          resolve();
+          return;
+        }
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
   };
   activeServers.push(handle);
   return handle;
