@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { HealthChecker } from './health-checker.js';
 import { Alerter, MetricsServer } from './alerter.js';
@@ -128,9 +126,7 @@ export async function runDaemon(options: DaemonOptions): Promise<DaemonHandle> {
   };
 }
 
-const isMainModule =
-  typeof process.argv[1] === 'string' &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isMainModule = typeof require !== 'undefined' && require.main === module;
 
 if (isMainModule) {
   const program = new Command();

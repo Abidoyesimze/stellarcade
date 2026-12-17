@@ -90,7 +90,7 @@ pub fn enqueue_payout(env: Env, admin: Address, recipient: Address, amount: i128
 `Result<u32, Error>`
 
 ### `release_payout`
-Release a releasable payout by index (removes it from the queue).
+Release a mature payout by index (removes it from the queue).  Rejects with [`Error::PayoutNotReleasable`] if the current ledger sequence is strictly less than the entry's `release_after` ledger.  Note: Queue release alone only removes the queued record and does not execute or prove an underlying token transfer.
 
 ```rust
 pub fn release_payout(env: Env, admin: Address, index: u32) -> Result<(), Error>

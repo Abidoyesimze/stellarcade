@@ -1,14 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
-import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { runDaemon } from './index.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 const packageRoot = path.resolve(__dirname, '..');
 const distEntry = path.join(packageRoot, 'dist', 'index.js');
 
@@ -52,7 +48,6 @@ describe('RPC health CLI graceful shutdown on termination signals (#1760)', () =
   const cleanups: Array<() => Promise<void>> = [];
 
   beforeAll(() => {
-    const require = createRequire(import.meta.url);
     const tscPath = require.resolve('typescript/bin/tsc');
     execFileSync(process.execPath, [tscPath, '-p', path.join(packageRoot, 'tsconfig.json')], {
       cwd: packageRoot,
@@ -254,7 +249,7 @@ describe('RPC health CLI graceful shutdown on termination signals (#1760)', () =
 
     // Occupy a port to force EADDRINUSE
     const blocker = http.createServer();
-    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => blocker.listen(0, resolve));
     cleanups.push(() => new Promise<void>((resolve) => blocker.close(() => resolve())));
     const occupiedPort = (blocker.address() as AddressInfo).port;
 

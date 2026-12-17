@@ -147,6 +147,16 @@ describe('MetricsServer', () => {
   });
 
   it('should serve health check on /health', async () => {
+    alerter.updateMetrics({
+      timestamp: new Date().toISOString(),
+      healthy: true,
+      ledgerSequence: 201,
+      latencyMs: 25,
+      latencySpike: false,
+      stalled: false,
+      error: null,
+    });
+
     server = new MetricsServer(alerter, 19877);
     server.start();
 

@@ -80,30 +80,36 @@ export class HealthChecker {
 
     const inFlight = this.inFlight;
     if (!inFlight) {
-      this.stopPromise = Promise.resolve();
-      return this.stopPromise;
+      this.stopping = false;
+      this.stopPromise = null;
+      return Promise.resolve();
     }
 
     this.stopPromise = (async () => {
-      if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs >= 0) {
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        try {
-          await Promise.race([
-            inFlight,
-            new Promise<void>((resolve) => {
-              timer = setTimeout(() => {
-                this.abortActiveRequests();
-                resolve();
-              }, deadlineMs);
-            }),
-          ]);
-        } finally {
-          if (timer !== null) {
-            clearTimeout(timer);
+      try {
+        if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs >= 0) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            await Promise.race([
+              inFlight,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  this.abortActiveRequests();
+                  resolve();
+                }, deadlineMs);
+              }),
+            ]);
+          } finally {
+            if (timer !== null) {
+              clearTimeout(timer);
+            }
           }
+        } else {
+          await inFlight;
         }
-      } else {
-        await inFlight;
+      } finally {
+        this.stopping = false;
+        this.stopPromise = null;
       }
     })();
 
@@ -165,19 +171,6 @@ export class HealthChecker {
     } catch (e) {
       healthy = false;
       error = `Health check failed: ${e instanceof Error ? e.message : String(e)}`;
-    }
-
-    if (this.stopping) {
-      return {
-        timestamp,
-        healthy,
-        degraded,
-        ledgerSequence,
-        latencyMs,
-        latencySpike,
-        stalled,
-        error,
-      };
     }
 
     try {

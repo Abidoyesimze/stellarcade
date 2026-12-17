@@ -57,7 +57,7 @@ pub fn unpause(env: Env, admin: Address) -> Result<(), Error>
 `Result<(), Error>`
 
 ### `allocate_reserves`
-Allocate reserves to a wallet
+Allocate reserves to a wallet using replacement semantics.  Sets the wallet's `allocated_amount` (and resets `available_amount`) to `amount` and reconciles `TotalReserves` by replacing the wallet's previous allocation with `amount` using checked arithmetic. Reallocating an existing wallet with the same amount leaves `TotalReserves` unchanged.
 
 ```rust
 pub fn allocate_reserves(env: Env, admin: Address, wallet: Address, amount: i128, depletion_threshold: i128) -> Result<(), Error>
@@ -78,7 +78,7 @@ pub fn allocate_reserves(env: Env, admin: Address, wallet: Address, amount: i128
 `Result<(), Error>`
 
 ### `update_available_reserves`
-Update available reserves for a wallet
+Update available reserves for a wallet.  Enforces `0 <= new_available <= allocated_amount`.
 
 ```rust
 pub fn update_available_reserves(env: Env, admin: Address, wallet: Address, new_available: i128) -> Result<(), Error>

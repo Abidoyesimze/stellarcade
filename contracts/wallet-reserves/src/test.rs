@@ -1,5 +1,9 @@
 use super::*;
-use soroban_sdk::{symbol_short, testutils::Address as _, Address, Env};
+use soroban_sdk::{
+    symbol_short,
+    testutils::{Address as _, Ledger as _},
+    Address, Env,
+};
 
 fn setup_contract() -> (Env, Address, Address, Address, Address) {
     let env = Env::default();
@@ -257,203 +261,228 @@ fn test_contract_not_initialized() {
 
 #[test]
 fn test_reserve_update_flow() {
-    let (env, admin, wallet1, _) = setup_contract();
-    
-    // Initial allocation
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 1000, 100).unwrap();
-    
-    let initial = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
-    assert_eq!(initial.available_amount, 1000);
-    
-    // Update available reserves (simulate usage)
-    WalletReserves::update_available_reserves(env.clone(), admin.clone(), wallet1.clone(), 750).unwrap();
-    
-    let updated = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
-    assert_eq!(updated.available_amount, 750);
-    assert!(updated.last_updated > initial.last_updated);
-    
-    // Verify risk assessment reflects the change
-    let risk = WalletReserves::get_depletion_risk_assessment(env, wallet1).unwrap();
-    assert_eq!(risk.current_balance, 750);
+    let (env, contract_id, admin, wallet1, _) = setup_contract();
+    env.as_contract(&contract_id, || {
+        // Initial allocation
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 1000, 100)
+            .unwrap();
+
+        let initial = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
+        assert_eq!(initial.available_amount, 1000);
+
+        // Advance ledger timestamp so last_updated strictly increases
+        env.ledger().with_mut(|l| l.timestamp += 1);
+
+        // Update available reserves (simulate usage)
+        WalletReserves::update_available_reserves(env.clone(), admin.clone(), wallet1.clone(), 750)
+            .unwrap();
+
+        let updated = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
+        assert_eq!(updated.available_amount, 750);
+        assert!(updated.last_updated > initial.last_updated);
+
+        // Verify risk assessment reflects the change
+        let risk = WalletReserves::get_depletion_risk_assessment(env.clone(), wallet1).unwrap();
+        assert_eq!(risk.current_balance, 750);
+    });
 }
 
 // ---------------------------------------------------------------------------
 // Reallocation reconciliation and accounting invariants (#1755)
 // ---------------------------------------------------------------------------
-
 #[test]
 fn test_reallocate_single_wallet_increase_decrease_and_repeat() {
-    let (env, admin, wallet1, _) = setup_contract();
+    let (env, contract_id, admin, wallet1, _) = setup_contract();
+    env.as_contract(&contract_id, || {
+        // Initial allocation: 100
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 100, 10)
+            .unwrap();
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            100
+        );
+        assert_eq!(
+            WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
+                .unwrap()
+                .allocated_amount,
+            100
+        );
 
-    // Initial allocation: 100
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 100, 10).unwrap();
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env.clone())
-            .unwrap()
-            .total_allocated,
-        100
-    );
-    assert_eq!(
-        WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
-            .unwrap()
-            .allocated_amount,
-        100
-    );
+        // Decrease allocation to 60 (previously produced record=60, total=160)
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10)
+            .unwrap();
+        let rec = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
+        assert_eq!(rec.allocated_amount, 60);
+        assert_eq!(rec.available_amount, 60);
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            60
+        );
 
-    // Decrease allocation to 60 (previously produced record=60, total=160)
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10).unwrap();
-    let rec = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
-    assert_eq!(rec.allocated_amount, 60);
-    assert_eq!(rec.available_amount, 60);
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env.clone())
-            .unwrap()
-            .total_allocated,
-        60
-    );
+        // Repeat identical allocation (60 -> 60): must not inflate total
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10)
+            .unwrap();
+        assert_eq!(
+            WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
+                .unwrap()
+                .allocated_amount,
+            60
+        );
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            60
+        );
 
-    // Repeat identical allocation (60 -> 60): must not inflate total
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10).unwrap();
-    assert_eq!(
-        WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
-            .unwrap()
-            .allocated_amount,
-        60
-    );
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env.clone())
-            .unwrap()
-            .total_allocated,
-        60
-    );
-
-    // Increase allocation to 250
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 250, 25).unwrap();
-    let rec_inc = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
-    assert_eq!(rec_inc.allocated_amount, 250);
-    assert_eq!(rec_inc.available_amount, 250);
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env)
-            .unwrap()
-            .total_allocated,
-        250
-    );
+        // Increase allocation to 250
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 250, 25)
+            .unwrap();
+        let rec_inc = WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone()).unwrap();
+        assert_eq!(rec_inc.allocated_amount, 250);
+        assert_eq!(rec_inc.available_amount, 250);
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            250
+        );
+    });
 }
-
 #[test]
 fn test_multiple_wallets_reallocation_preserves_sum_of_records() {
-    let (env, admin, wallet1, wallet2) = setup_contract();
+    let (env, contract_id, admin, wallet1, wallet2) = setup_contract();
+    env.as_contract(&contract_id, || {
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 100, 10)
+            .unwrap();
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 250, 25)
+            .unwrap();
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            350
+        );
 
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 100, 10).unwrap();
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 250, 25).unwrap();
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env.clone())
-            .unwrap()
-            .total_allocated,
-        350
-    );
+        // Decrease wallet1 from 100 to 60 -> total should be 60 + 250 = 310
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10)
+            .unwrap();
+        // Repeat wallet1 at 60 -> total remains 310
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10)
+            .unwrap();
+        // Increase wallet2 from 250 to 400 -> total should be 60 + 400 = 460
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 400, 40)
+            .unwrap();
 
-    // Decrease wallet1 from 100 to 60 -> total should be 60 + 250 = 310
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10).unwrap();
-    // Repeat wallet1 at 60 -> total remains 310
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 60, 10).unwrap();
-    // Increase wallet2 from 250 to 400 -> total should be 60 + 400 = 460
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 400, 40).unwrap();
-
-    let w1 = WalletReserves::get_wallet_reserves(env.clone(), wallet1).unwrap();
-    let w2 = WalletReserves::get_wallet_reserves(env.clone(), wallet2).unwrap();
-    let summary = WalletReserves::get_reserve_allocation_summary(env).unwrap();
-    assert_eq!(w1.allocated_amount, 60);
-    assert_eq!(w2.allocated_amount, 400);
-    assert_eq!(summary.total_allocated, w1.allocated_amount + w2.allocated_amount);
+        let w1 = WalletReserves::get_wallet_reserves(env.clone(), wallet1).unwrap();
+        let w2 = WalletReserves::get_wallet_reserves(env.clone(), wallet2).unwrap();
+        let summary = WalletReserves::get_reserve_allocation_summary(env.clone()).unwrap();
+        assert_eq!(w1.allocated_amount, 60);
+        assert_eq!(w2.allocated_amount, 400);
+        assert_eq!(
+            summary.total_allocated,
+            w1.allocated_amount + w2.allocated_amount
+        );
+    });
 }
-
 #[test]
 fn test_overflow_failure_preserves_sum_of_records_accounting() {
-    let (env, admin, wallet1, wallet2) = setup_contract();
+    let (env, contract_id, admin, wallet1, wallet2) = setup_contract();
+    env.as_contract(&contract_id, || {
+        let large = i128::MAX - 50;
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), large, 10)
+            .unwrap();
 
-    let large = i128::MAX - 50;
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), large, 10)
-        .unwrap();
+        // New wallet allocation that would overflow TotalReserves must fail atomically
+        let err =
+            WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 100, 10);
+        assert_eq!(err, Err(Error::Overflow));
+        assert_eq!(
+            WalletReserves::get_wallet_reserves(env.clone(), wallet2.clone()),
+            Err(Error::WalletNotFound)
+        );
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            large
+        );
 
-    // New wallet allocation that would overflow TotalReserves must fail atomically
-    let err = WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 100, 10);
-    assert_eq!(err, Err(Error::Overflow));
-    assert_eq!(
-        WalletReserves::get_wallet_reserves(env.clone(), wallet2.clone()),
-        Err(Error::WalletNotFound)
-    );
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env.clone())
-            .unwrap()
-            .total_allocated,
-        large
-    );
+        // Allocate wallet2 within remaining headroom (30) -> total = i128::MAX - 20
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 30, 5)
+            .unwrap();
+        assert_eq!(
+            WalletReserves::get_reserve_allocation_summary(env.clone())
+                .unwrap()
+                .total_allocated,
+            i128::MAX - 20
+        );
 
-    // Allocate wallet2 within remaining headroom (30) -> total = i128::MAX - 20
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet2.clone(), 30, 5).unwrap();
-    assert_eq!(
-        WalletReserves::get_reserve_allocation_summary(env.clone())
-            .unwrap()
-            .total_allocated,
-        i128::MAX - 20
-    );
+        // Reallocating wallet1 to i128::MAX would overflow (30 + i128::MAX) -> rejected cleanly
+        let err2 = WalletReserves::allocate_reserves(
+            env.clone(),
+            admin.clone(),
+            wallet1.clone(),
+            i128::MAX,
+            10,
+        );
+        assert_eq!(err2, Err(Error::Overflow));
 
-    // Reallocating wallet1 to i128::MAX would overflow (30 + i128::MAX) -> rejected cleanly
-    let err2 = WalletReserves::allocate_reserves(
-        env.clone(),
-        admin.clone(),
-        wallet1.clone(),
-        i128::MAX,
-        10,
-    );
-    assert_eq!(err2, Err(Error::Overflow));
-
-    // Existing records and total remain intact and equal
-    let w1 = WalletReserves::get_wallet_reserves(env.clone(), wallet1).unwrap();
-    let w2 = WalletReserves::get_wallet_reserves(env.clone(), wallet2).unwrap();
-    let summary = WalletReserves::get_reserve_allocation_summary(env).unwrap();
-    assert_eq!(w1.allocated_amount, large);
-    assert_eq!(w2.allocated_amount, 30);
-    assert_eq!(summary.total_allocated, w1.allocated_amount + w2.allocated_amount);
+        // Existing records and total remain intact and equal
+        let w1 = WalletReserves::get_wallet_reserves(env.clone(), wallet1).unwrap();
+        let w2 = WalletReserves::get_wallet_reserves(env.clone(), wallet2).unwrap();
+        let summary = WalletReserves::get_reserve_allocation_summary(env.clone()).unwrap();
+        assert_eq!(w1.allocated_amount, large);
+        assert_eq!(w2.allocated_amount, 30);
+        assert_eq!(
+            summary.total_allocated,
+            w1.allocated_amount + w2.allocated_amount
+        );
+    });
 }
-
 #[test]
 fn test_available_cannot_exceed_allocated() {
-    let (env, admin, wallet1, _) = setup_contract();
+    let (env, contract_id, admin, wallet1, _) = setup_contract();
+    env.as_contract(&contract_id, || {
+        WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 500, 50)
+            .unwrap();
 
-    WalletReserves::allocate_reserves(env.clone(), admin.clone(), wallet1.clone(), 500, 50).unwrap();
+        // Exceeding allocated_amount is rejected and preserves previous available_amount
+        let err = WalletReserves::update_available_reserves(
+            env.clone(),
+            admin.clone(),
+            wallet1.clone(),
+            501,
+        );
+        assert_eq!(err, Err(Error::InvalidAmount));
+        assert_eq!(
+            WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
+                .unwrap()
+                .available_amount,
+            500
+        );
 
-    // Exceeding allocated_amount is rejected and preserves previous available_amount
-    let err = WalletReserves::update_available_reserves(
-        env.clone(),
-        admin.clone(),
-        wallet1.clone(),
-        501,
-    );
-    assert_eq!(err, Err(Error::InvalidAmount));
-    assert_eq!(
-        WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
-            .unwrap()
-            .available_amount,
-        500
-    );
+        // Boundary values 0 and allocated_amount are accepted
+        WalletReserves::update_available_reserves(env.clone(), admin.clone(), wallet1.clone(), 0)
+            .unwrap();
+        assert_eq!(
+            WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
+                .unwrap()
+                .available_amount,
+            0
+        );
 
-    // Boundary values 0 and allocated_amount are accepted
-    WalletReserves::update_available_reserves(env.clone(), admin.clone(), wallet1.clone(), 0)
-        .unwrap();
-    assert_eq!(
-        WalletReserves::get_wallet_reserves(env.clone(), wallet1.clone())
-            .unwrap()
-            .available_amount,
-        0
-    );
-
-    WalletReserves::update_available_reserves(env.clone(), admin, wallet1.clone(), 500).unwrap();
-    assert_eq!(
-        WalletReserves::get_wallet_reserves(env, wallet1)
-            .unwrap()
-            .available_amount,
-        500
-    );
+        WalletReserves::update_available_reserves(env.clone(), admin, wallet1.clone(), 500)
+            .unwrap();
+        assert_eq!(
+            WalletReserves::get_wallet_reserves(env.clone(), wallet1)
+                .unwrap()
+                .available_amount,
+            500
+        );
+    });
 }
