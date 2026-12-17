@@ -1,9 +1,24 @@
 use soroban_sdk::{contracttype, Address};
 
-/// A pending payout entry in the route queue.
+/// Legacy pending payout entry (schema v1, without an immutable ID).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingPayout {
+    pub recipient: Address,
+    /// Amount in stroops or token-smallest-unit.
+    pub amount: i128,
+    /// Ledger sequence at which this payout was enqueued.
+    pub enqueued_at: u32,
+    /// Minimum ledger sequence before which this payout may not be released.
+    pub release_after: u32,
+}
+
+/// A pending payout entry with an immutable identity (schema v2).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutEntry {
+    /// Immutable, monotonically assigned payout identifier.
+    pub id: u64,
     pub recipient: Address,
     /// Amount in stroops or token-smallest-unit.
     pub amount: i128,
@@ -32,11 +47,11 @@ pub struct RoutePressureSummary {
 
 /// Per-payout delay information returned by `payout_delay`.
 ///
-/// Zero-state: `found` false when no payout exists for the given index.
+/// Zero-state: `found` false when no pending payout exists for the given ID.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PayoutDelayInfo {
-    /// Whether a payout was found at this index.
+    /// Whether a pending payout was found for this ID.
     pub found: bool,
     /// Ledgers remaining until the payout is releasable (0 if already releasable).
     pub ledgers_remaining: u32,
