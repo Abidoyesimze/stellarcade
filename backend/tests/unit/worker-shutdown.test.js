@@ -39,6 +39,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   jest.clearAllMocks();
   await db('oracle_seeds').del();
+  await db('oracle_cursors').del();
+  await db('oracle_leases').del();
   await db('worker_cursors').del();
   await db('worker_leases').del();
 });

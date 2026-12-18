@@ -103,10 +103,15 @@ describe('oracle — unresolved request retention (#1720)', () => {
       ],
     });
 
-    await makeOracle(soroban).processRequests();
+    const oracle = makeOracle(soroban);
+    await oracle.processRequests();
 
     // The cursor advanced, but the request is recoverable.
-    expect(await db('worker_cursors').where({ name: 'oracle' }).first()).toMatchObject({
+    expect(
+      await db('oracle_cursors')
+        .where({ name: 'oracle', deployment_id: oracle.config.deploymentId })
+        .first()
+    ).toMatchObject({
       cursor: 'ev-1',
     });
     const rows = await unresolvedRows();
@@ -171,6 +176,7 @@ describe('oracle — unresolved request retention (#1720)', () => {
 
     // The seed store is restored (e.g. from backup) after the cursor moved on.
     await db('oracle_seeds').insert({
+      deployment_id: oracle.config.deploymentId,
       seed: seed.toString('hex'),
       commitment: commitment.toString('hex'),
       status: 'committed',
