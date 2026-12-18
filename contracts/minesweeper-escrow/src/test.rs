@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use soroban_sdk::{testutils::Address as _, token, Address, Bytes, BytesN, Env};
 
 use crate::{Error, GameStatus, MinesweeperEscrow, MinesweeperEscrowClient};
@@ -219,4 +217,50 @@ fn invalid_mine_count_is_rejected() {
         .client
         .try_start_game(&player, &WAGER, &GRID_SIZE, &25, &board_hash);
     assert_eq!(result, Err(Ok(Error::InvalidMineCount)));
+}
+
+/// Behavioral reproduction for #1666: the public `get_game_summary` state is
+/// enough to recover the full mine layout and guarantee a profitable cashout.
+/// The test ignores the local seed used at `start_game` and recomputes the
+/// layout solely from `summary.board_hash`, `summary.grid_size` and
+/// `summary.mine_count` — the same public inputs any observer has.
+#[test]
+fn public_summary_reveals_enough_to_pick_safe_tiles() {
+    let s = setup();
+    let player = Address::generate(&s.env);
+    fund(&s, &player, WAGER);
+    fund(&s, &s.client.address, WAGER);
+
+    let (board_hash, _, _) = find_seed_with_n_safe_tiles(&s.env, 3);
+    let id = s
+        .client
+        .start_game(&player, &WAGER, &GRID_SIZE, &MINE_COUNT, &board_hash);
+
+    let summary = s.client.get_game_summary(&id);
+    assert_eq!(summary.board_hash, board_hash);
+
+    // Recompute the layout from public summary fields only.
+    let mut safe_tiles = [(0u32, 0u32); 25];
+    let mut safe_count = 0usize;
+    for row in 0..summary.grid_size {
+        for col in 0..summary.grid_size {
+            if !is_mine(&s.env, &summary.board_hash, row, col) {
+                safe_tiles[safe_count] = (row, col);
+                safe_count += 1;
+            }
+        }
+    }
+    assert!(safe_count >= 3);
+
+    for (i, (row, col)) in safe_tiles.iter().enumerate().take(3) {
+        let result = s.client.reveal_tile(&id, &player, row, col);
+        assert!(!result.is_mine);
+        assert_eq!(result.multiplier_bps, 10_000 + 2_000 * (i as u32 + 1));
+    }
+
+    let cashout = s.client.cashout(&id, &player);
+    assert_eq!(cashout.payout, 1_600);
+    // The player wagered only WAGER but walks away with 1.6x because every
+    // revealed tile was chosen from the publicly derivable layout.
+    assert_eq!(s.token.balance(&player), 1_600);
 }
