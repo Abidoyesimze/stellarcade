@@ -327,8 +327,14 @@ describe('Idempotency Middleware Integration Tests', () => {
       .then((r) => r);
     await entered.promise;
 
-    // Wait past the logical lease; the key itself is still present (2x TTL).
-    await sleep(1100);
+    // Simulate failed renewals until the logical lease expires. The Redis
+    // marker still exists (2x TTL), so the successor must take it over by CAS.
+    await client.eval.withImplementation(
+      async () => {
+        throw new Error('Redis temporarily unavailable for renewal');
+      },
+      () => sleep(1100)
+    );
 
     walletController.deposit.mockImplementation((req, res) =>
       res.status(200).json({ success: true, owner: 'B' })
