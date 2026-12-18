@@ -41,6 +41,16 @@ const RNG_ERROR_ALREADY_FULFILLED = 7;
 const COIN_FLIP_ERROR_GAME_ALREADY_RESOLVED = 8;
 
 const DEFAULT_MIN_QUEUE = 20;
+// Bounds for the commitment top-up (#1721). ORACLE_MIN_QUEUE is operator
+// configuration: an unbounded value would allocate an unbounded number of
+// seeds or build a commit_seeds transaction the network will never accept.
+const MAX_MIN_QUEUE = 1000;
+// Largest number of commitments sent in one commit_seeds transaction. A
+// larger deficit is filled by several bounded batches instead.
+const MAX_COMMIT_BATCH_SIZE = 100;
+// get_commitment_queue_len returns a u32 on-chain; anything outside that
+// range means the RPC answer is corrupt and must not drive seed generation.
+const MAX_QUEUE_LEN = 0xffffffff;
 const DEFAULT_POLL_INTERVAL_MS = 5000;
 // The lease is renewed at the start of every cycle; it only has to outlive a
 // cycle so a crashed instance's lease expires and another can take over.
@@ -172,7 +182,8 @@ const resolveConfig = (options = {}) => {
     throw error;
   }
 
-  const minQueue = Number(options.minQueue ?? env.ORACLE_MIN_QUEUE ?? DEFAULT_MIN_QUEUE);
+  const minQueueRaw = options.minQueue ?? env.ORACLE_MIN_QUEUE ?? DEFAULT_MIN_QUEUE;
+  const minQueue = Number(minQueueRaw);
   const startLedger = options.startLedger ?? env.ORACLE_START_LEDGER;
   const leaseTtlMs = Number(options.leaseTtlMs ?? env.ORACLE_LEASE_TTL_MS ?? DEFAULT_LEASE_TTL_MS);
   const deploymentId = resolveDeploymentId(options, env, rngContractId);
@@ -180,6 +191,15 @@ const resolveConfig = (options = {}) => {
   if (deploymentId.length > DEPLOYMENT_ID_MAX_LENGTH) {
     const error = new Error('Oracle deployment identity exceeds 128 characters');
     error.code = 'ORACLE_NOT_CONFIGURED';
+    throw error;
+  }
+
+  if (!Number.isSafeInteger(minQueue) || minQueue < 1 || minQueue > MAX_MIN_QUEUE) {
+    const error = new Error(
+      `Invalid oracle min queue ${JSON.stringify(minQueueRaw)}: ` +
+        `expected an integer between 1 and ${MAX_MIN_QUEUE}`
+    );
+    error.code = 'ORACLE_INVALID_CONFIG';
     throw error;
   }
 
@@ -191,7 +211,7 @@ const resolveConfig = (options = {}) => {
     diceRollContractId,
     gameRegistry:
       options.gameRegistry || createGameRegistry({ coinFlipContractId, diceRollContractId }),
-    minQueue: Number.isInteger(minQueue) && minQueue > 0 ? minQueue : DEFAULT_MIN_QUEUE,
+    minQueue,
     startLedger: startLedger ? Number(startLedger) : null,
     // A process-unique owner id so a stale lease is always distinguishable
     // from the live holder (#1578).
@@ -274,32 +294,59 @@ const createOracle = (options = {}) => {
    * @returns {Promise<number>} number of seeds committed
    */
   const topUpQueue = async (lease) => {
-    const queueLen = Number(await soroban.simulate(rngContractId, 'get_commitment_queue_len'));
+    const queueLenRaw = await soroban.simulate(rngContractId, 'get_commitment_queue_len');
+    const queueLen = Number(queueLenRaw);
+    if (!Number.isSafeInteger(queueLen) || queueLen < 0 || queueLen > MAX_QUEUE_LEN) {
+      const error = new Error(
+        `Oracle got an invalid commitment queue length ${JSON.stringify(queueLenRaw)}; ` +
+          'refusing to generate seeds'
+      );
+      error.code = 'ORACLE_INVALID_QUEUE_LEN';
+      throw error;
+    }
     if (queueLen >= minQueue) return 0;
     if (lease) await lease.assertOwned();
 
-    const count = minQueue * 2 - queueLen;
-    const rows = [];
-    for (let i = 0; i < count; i += 1) {
-      const seed = crypto.randomBytes(32);
-      rows.push({
-        deployment_id: deploymentId,
-        seed: seed.toString('hex'),
-        commitment: sha256Hex(seed),
-        status: 'committed',
-      });
-    }
-    await db('oracle_seeds').insert(rows);
+    // Fill the deficit up to 2 × minQueue, but never put more than
+    // MAX_COMMIT_BATCH_SIZE commitments into one commit_seeds transaction
+    // (#1721). Each batch is still written to oracle_seeds before its
+    // transaction is sent; if a batch fails, the rows stay as recovery
+    // context and the remaining deficit is retried on a later cycle with
+    // freshly generated seeds — an ambiguously submitted batch is never
+    // regenerated blindly.
+    let remaining = minQueue * 2 - queueLen;
+    let committed = 0;
+    while (remaining > 0) {
+      if (lease) await lease.assertOwned();
+      const count = Math.min(remaining, MAX_COMMIT_BATCH_SIZE);
+      const rows = [];
+      for (let i = 0; i < count; i += 1) {
+        const seed = crypto.randomBytes(32);
+        rows.push({
+          deployment_id: deploymentId,
+          seed: seed.toString('hex'),
+          commitment: sha256Hex(seed),
+          status: 'committed',
+        });
+      }
+      await db('oracle_seeds').insert(rows);
 
-    const commitments = StellarSdk.xdr.ScVal.scvVec(
-      rows.map((row) => StellarSdk.xdr.ScVal.scvBytes(Buffer.from(row.commitment, 'hex')))
-    );
-    const { txHash } = await invokeWithLease(lease, rngContractId, 'commit_seeds', [
-      oracleAddress(),
-      commitments,
-    ]);
-    logger.info('Oracle committed seed batch', { count, queueLenBefore: queueLen, txHash });
-    return count;
+      const commitments = StellarSdk.xdr.ScVal.scvVec(
+        rows.map((row) => StellarSdk.xdr.ScVal.scvBytes(Buffer.from(row.commitment, 'hex')))
+      );
+      const { txHash } = await invokeWithLease(lease, rngContractId, 'commit_seeds', [
+        oracleAddress(),
+        commitments,
+      ]);
+      logger.info('Oracle committed seed batch', {
+        count,
+        queueLenBefore: queueLen + committed,
+        txHash,
+      });
+      committed += count;
+      remaining -= count;
+    }
+    return committed;
   };
 
   const fulfil = async (seedRow, requestId, caller, lease) => {
@@ -347,21 +394,54 @@ const createOracle = (options = {}) => {
   };
 
   /**
-   * Handles one RandomRequested event. Throws on a retryable failure so the
-   * caller does not advance the cursor past it.
+   * Retains a RandomRequested event whose commitment has no stored seed
+   * (#1720). The row carries only the request's public identity — contract,
+   * caller, request id and commitment — never seed material. The unique key
+   * deduplicates repeated sightings of the same request, and the row is only
+   * removed by reconcileUnresolvedRequests after the request is fulfilled,
+   * so retention can never drop an unresolved request silently.
    */
-  const handleRandomRequested = async (event, lease) => {
-    const request = decodeRandomRequested(event);
-    if (!request) return;
-    const { requestId, caller, commitment } = request;
+  const recordUnresolvedRequest = async ({ requestId, caller, commitment }, eventId) => {
+    await db('unresolved_oracle_requests')
+      .insert({
+        rng_contract_id: rngContractId,
+        request_id: requestId,
+        caller,
+        commitment,
+        event_id: eventId || null,
+        attempts: 0,
+        updated_at: db.fn.now(),
+      })
+      .onConflict(['rng_contract_id', 'caller', 'request_id'])
+      .merge({ commitment, event_id: eventId || null, updated_at: db.fn.now() });
+  };
 
+  const noteUnresolvedAttempt = async (row, err) => {
+    await db('unresolved_oracle_requests')
+      .where({ id: row.id })
+      .update({
+        attempts: row.attempts + 1,
+        last_error_code: (err && err.code) || 'UNKNOWN',
+        updated_at: db.fn.now(),
+      });
+  };
+
+  /**
+   * Fulfils one randomness request and resolves its game, shared by the live
+   * event path and the unresolved-request reconciler. Returns:
+   *   'handled'       - seed found and the request processed (fulfilled or
+   *                     already revealed; the game resolve is idempotent)
+   *   'missing-seed'  - no stored seed for the commitment
+   *   'seed-conflict' - the commitment is bound to a different request id
+   */
+  const handleRequest = async ({ requestId, caller, commitment }, lease) => {
     const seedRow = await db('oracle_seeds')
       .where({ deployment_id: deploymentId, commitment })
       .first();
     if (!seedRow) {
-      // Not ours (or the seed store was lost); nothing this oracle can do.
-      logger.error('No stored seed for requested commitment; skipping', { requestId, commitment });
-      return;
+      // Not ours (or the seed store was lost); the caller decides whether to
+      // retain the request for later reconciliation.
+      return 'missing-seed';
     }
     if (seedRow.request_id !== null && String(seedRow.request_id) !== requestId) {
       // Never reveal one seed for two requests.
@@ -369,7 +449,7 @@ const createOracle = (options = {}) => {
         requestId,
         commitment,
       });
-      return;
+      return 'seed-conflict';
     }
 
     if (seedRow.status === 'committed') {
@@ -388,9 +468,81 @@ const createOracle = (options = {}) => {
         caller,
         requestId,
       });
-      return;
+      return 'handled';
     }
     await resolveGame(game, requestId, lease);
+    return 'handled';
+  };
+
+  /**
+   * Handles one RandomRequested event. Throws on a retryable failure so the
+   * caller does not advance the cursor past it. A request whose seed is
+   * missing is retained in unresolved_oracle_requests before the cursor
+   * moves on, so restoring the seed store later can still fulfil it (#1720).
+   */
+  const handleRandomRequested = async (event, lease) => {
+    const request = decodeRandomRequested(event);
+    if (!request) return;
+    const { requestId, caller, commitment } = request;
+
+    const outcome = await handleRequest({ requestId, caller, commitment }, lease);
+    if (outcome === 'missing-seed') {
+      await recordUnresolvedRequest({ requestId, caller, commitment }, event.id);
+      logger.error('No stored seed for requested commitment; request retained for retry', {
+        requestId,
+        commitment,
+      });
+    }
+  };
+
+  /**
+   * Retries every retained unresolved request against the current seed store
+   * (#1720). Uses the original deployment, caller and request identity —
+   * never a substitute seed. A request is deleted only after its randomness
+   * was fulfilled (or confirmed already revealed) and its game resolution
+   * was attempted; requests that still cannot be fulfilled stay pending with
+   * an incremented attempt count.
+   *
+   * @param {object} [opts]
+   * @param {number} [opts.limit=100] - Max pending rows to attempt per call.
+   * @returns {Promise<{pending: number, resolved: number}>}
+   */
+  const reconcileUnresolvedRequests = async ({ limit = 100, lease } = {}) => {
+    const rows = await db('unresolved_oracle_requests')
+      .where({ rng_contract_id: rngContractId })
+      .orderBy('id')
+      .limit(limit);
+
+    let resolved = 0;
+    for (const row of rows) {
+      if (lease) await lease.assertOwned();
+      const request = {
+        requestId: String(row.request_id),
+        caller: row.caller,
+        commitment: row.commitment,
+      };
+      try {
+        const outcome = await handleRequest(request, lease);
+        if (outcome === 'handled') {
+          await db('unresolved_oracle_requests').where({ id: row.id }).del();
+          resolved += 1;
+          logger.info('Oracle reconciled unresolved randomness request', {
+            requestId: request.requestId,
+            caller: request.caller,
+          });
+        } else {
+          await noteUnresolvedAttempt(row, null);
+        }
+      } catch (err) {
+        await noteUnresolvedAttempt(row, err);
+        logger.error('Oracle failed to reconcile unresolved randomness request', {
+          requestId: request.requestId,
+          caller: request.caller,
+          code: err.code,
+        });
+      }
+    }
+    return { pending: rows.length, resolved };
   };
 
   /**
@@ -467,10 +619,28 @@ const createOracle = (options = {}) => {
         logger.error('Oracle request processing failed', { error: err.message, code: err.code });
       }
     }
+    if (!lease.lost) {
+      try {
+        await reconcileUnresolvedRequests({ lease });
+      } catch (err) {
+        logger.error('Oracle unresolved-request reconciliation failed', {
+          error: err.message,
+          code: err.code,
+        });
+      }
+    }
     return true;
   };
 
-  return { topUpQueue, processRequests, handleRandomRequested, acquireLease, runCycle, config };
+  return {
+    topUpQueue,
+    processRequests,
+    handleRandomRequested,
+    reconcileUnresolvedRequests,
+    acquireLease,
+    runCycle,
+    config,
+  };
 };
 
 /**
@@ -550,6 +720,8 @@ const startOracleWorker = (options = {}) => {
 };
 
 module.exports = {
+  MAX_COMMIT_BATCH_SIZE,
+  MAX_MIN_QUEUE,
   startOracleWorker,
   createOracle,
   decodeRandomRequested,
