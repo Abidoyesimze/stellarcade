@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use super::*;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
@@ -27,6 +25,7 @@ struct Setup<'a> {
     voter1: Address,
     voter2: Address,
     token_addr: Address,
+    #[allow(dead_code)]
     token_sac: StellarAssetClient<'a>,
 }
 
@@ -724,11 +723,7 @@ fn test_vote_weight_is_not_reused_after_token_transfer() {
     let proposal = s.gov_client.get_proposal(&44u64);
     assert_eq!(proposal.for_votes, 1000);
 
-    TokenClient::new(&env, &s.token_addr).transfer(
-        &s.voter1,
-        &receiver,
-        &1000i128,
-    );
+    TokenClient::new(&env, &s.token_addr).transfer(&s.voter1, &receiver, &1000i128);
 
     let repeated = s.gov_client.try_vote(&44u64, &s.voter1, &false);
     assert_eq!(repeated, Err(Ok(Error::AlreadyVoted)));

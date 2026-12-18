@@ -1,9 +1,7 @@
-#![cfg(test)]
-
 use super::*;
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::Env;
 use soroban_sdk::testutils::Ledger;
+use soroban_sdk::Env;
 
 fn setup(
     env: &Env,
@@ -462,9 +460,8 @@ fn test_betting_closes_before_prediction_window_ends() {
     let first = Address::generate(&env);
     client.place_prediction(&first, &COLOR_RED, &100i128, &game_id);
 
-    env.ledger().set_sequence_number(
-        env.ledger().sequence() + PREDICTION_WINDOW_LEDGERS,
-    );
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + PREDICTION_WINDOW_LEDGERS);
 
     let late = Address::generate(&env);
     let result = client.try_place_prediction(&late, &COLOR_BLUE, &100i128, &game_id);

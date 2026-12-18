@@ -236,7 +236,9 @@ impl AIGeneratedGameContract {
         if !participants.contains(&player) {
             participants.push_back(player.clone());
         }
-        env.storage().persistent().set(&participants_key, &participants);
+        env.storage()
+            .persistent()
+            .set(&participants_key, &participants);
         env.storage().persistent().set(&game_key, &state);
 
         MovePlayed {

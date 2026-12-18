@@ -159,11 +159,11 @@ impl ColorPrediction {
         }
 
         let close_key = DataKey::GameCloseLedger(game_id);
-        let close_ledger = env
-            .storage()
-            .persistent()
-            .get(&close_key)
-            .unwrap_or(env.ledger().sequence().saturating_add(PREDICTION_WINDOW_LEDGERS));
+        let close_ledger = env.storage().persistent().get(&close_key).unwrap_or(
+            env.ledger()
+                .sequence()
+                .saturating_add(PREDICTION_WINDOW_LEDGERS),
+        );
         if !env.storage().persistent().has(&close_key) {
             env.storage().persistent().set(&close_key, &close_ledger);
         }

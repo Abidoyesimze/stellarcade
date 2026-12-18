@@ -318,10 +318,9 @@ impl Governance {
 
         // Mark voter as voted
         env.storage().persistent().set(&vote_key, &true);
-        env.storage().persistent().set(
-            &DataKey::VoteWeight(proposal_id, voter.clone()),
-            &weight,
-        );
+        env.storage()
+            .persistent()
+            .set(&DataKey::VoteWeight(proposal_id, voter.clone()), &weight);
         env.storage().persistent().extend_ttl(
             &vote_key,
             PERSISTENT_BUMP_LEDGERS,

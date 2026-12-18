@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 // use crate::test::{hash}; // Removed due to visibility issues
 use crate::Governance;
 use crate::GovernanceClient;

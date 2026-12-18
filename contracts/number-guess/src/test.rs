@@ -714,12 +714,13 @@ fn test_interleaved_games_preserve_independent_bankroll_and_payout_deltas() {
     s.ng_client
         .start_game(&loser, &1u32, &2u32, &100i128, &311u64);
 
-    let winner_seed = make_seed(&env, 1);
-    let loser_seed = make_seed(&env, 2);
+    let winner_seed = make_seed(&env, 0);
+    let loser_seed = make_seed(&env, 1);
     let winner_secret = secret_for_seed(&env, &winner_seed, 310u64, 1u32, 2u32);
     let loser_secret = secret_for_seed(&env, &loser_seed, 311u64, 1u32, 2u32);
     s.ng_client.submit_guess(&310u64, &winner_secret);
-    s.ng_client.submit_guess(&311u64, &(if loser_secret == 1u32 { 2u32 } else { 1u32 }));
+    s.ng_client
+        .submit_guess(&311u64, &(if loser_secret == 1u32 { 2u32 } else { 1u32 }));
 
     s.rng_client
         .fulfill_random(&s.oracle, &s.ng_id, &310u64, &winner_seed);
@@ -733,7 +734,10 @@ fn test_interleaved_games_preserve_independent_bankroll_and_payout_deltas() {
     let losing_game = s.ng_client.get_game(&311u64);
     assert_eq!(winning_game.status, GameStatus::Won);
     assert_eq!(losing_game.status, GameStatus::Lost);
-    assert_eq!(tc(&env, &s.token_addr).balance(&winner), 1_000 - 100 + winning_game.payout);
+    assert_eq!(
+        tc(&env, &s.token_addr).balance(&winner),
+        1_000 - 100 + winning_game.payout
+    );
     assert_eq!(tc(&env, &s.token_addr).balance(&loser), 1_000 - 100);
 }
 
@@ -747,7 +751,7 @@ fn test_failed_payout_rolls_back_game_state_and_wager() {
     s.token_sac.mint(&player, &1_000);
 
     let game_id: u64 = 320;
-    let seed = make_seed(&env, 7);
+    let seed = make_seed(&env, 0);
     let secret = secret_for_seed(&env, &seed, game_id, 1u32, 2u32);
     s.ng_client
         .start_game(&player, &1u32, &2u32, &100i128, &game_id);
