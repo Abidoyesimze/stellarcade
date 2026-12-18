@@ -14,6 +14,7 @@ use storage::*;
 
 pub const PERSISTENT_BUMP_LEDGERS: u32 = 518_400;
 pub const MAX_PLAYERS_PER_GAME: u32 = 500;
+pub const PREDICTION_WINDOW_LEDGERS: u32 = 100;
 
 pub const COLOR_RED: u32 = 0;
 pub const COLOR_GREEN: u32 = 1;
@@ -35,6 +36,7 @@ pub enum Error {
     AlreadyPredicted = 8,
     GameFull = 9,
     Overflow = 10,
+    BettingClosed = 11,
 }
 
 #[contracttype]
@@ -71,6 +73,7 @@ pub enum DataKey {
     Game(u64),
     PlayerList(u64),
     Prediction(u64, Address),
+    GameCloseLedger(u64),
 }
 
 #[contractevent]
@@ -153,6 +156,19 @@ impl ColorPrediction {
 
         if game.status != GameStatus::Open {
             return Err(Error::GameAlreadyResolved);
+        }
+
+        let close_key = DataKey::GameCloseLedger(game_id);
+        let close_ledger = env.storage().persistent().get(&close_key).unwrap_or(
+            env.ledger()
+                .sequence()
+                .saturating_add(PREDICTION_WINDOW_LEDGERS),
+        );
+        if !env.storage().persistent().has(&close_key) {
+            env.storage().persistent().set(&close_key, &close_ledger);
+        }
+        if env.ledger().sequence() >= close_ledger {
+            return Err(Error::BettingClosed);
         }
 
         if game.player_count >= MAX_PLAYERS_PER_GAME {
