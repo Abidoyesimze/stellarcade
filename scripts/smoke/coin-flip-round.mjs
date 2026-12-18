@@ -37,6 +37,7 @@ const { values: args } = parseArgs({
     deployment: { type: "string", default: "deployments/testnet.json" },
     "api-url": { type: "string", default: process.env.SMOKE_API_URL ?? "" },
     timeout: { type: "string", default: "180" },
+    "queue-timeout": { type: "string", default: "120" },
   },
 });
 
@@ -142,6 +143,7 @@ const readSource = Keypair.random();
 // ---------------------------------------------------------------------------
 
 const timeoutSeconds = Number(args.timeout);
+const queueTimeoutSeconds = Number(args["queue-timeout"]);
 const apiUrl = args["api-url"].replace(/\/+$/, "");
 
 deployment = await step("Load deployment manifest", () => {
@@ -193,19 +195,64 @@ const balanceBefore = await step("Record starting XLM balance", async () => {
   return b;
 });
 
+// The oracle worker runs inside the backend service. On a sleeping host the
+// first API call is what wakes it, so reach the health endpoint before
+// requiring the RNG queue it maintains.
+await step(`Backend API is reachable within ${queueTimeoutSeconds}s`, async () => {
+  if (!apiUrl) return "skipped (no --api-url)";
+  const deadline = Date.now() + queueTimeoutSeconds * 1_000;
+  let last = "no response";
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${apiUrl}/health`, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) return "ok";
+      last = `HTTP ${res.status}`;
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await sleep(5_000);
+  }
+  throw new Error(
+    `backend API did not become reachable at ${apiUrl}/health (${last}) — the oracle ` +
+      "worker cannot run while the backend service is down.",
+  );
+});
+
+// place_bet pops a seed commitment from the RNG queue; the deployed oracle
+// worker owns refilling it. Wait for that queue instead of submitting a bet
+// that can only fail with NoCommitmentAvailable.
+await step(`RNG commitment queue is funded within ${queueTimeoutSeconds}s`, async () => {
+  const deadline = Date.now() + queueTimeoutSeconds * 1_000;
+  let lastLen = null;
+  while (Date.now() < deadline) {
+    lastLen = Number(await simulateRead(randomGenerator, "get_commitment_queue_len"));
+    if (lastLen > 0) return `queueLen=${lastLen}`;
+    await sleep(5_000);
+  }
+  throw new Error(
+    `commitment queue is still empty (len=${lastLen ?? "unknown"}) — the deployed oracle ` +
+      "worker is not topping up this RNG deployment. Check ORACLE_ENABLED, ORACLE_SECRET_KEY, " +
+      "RANDOM_GENERATOR_CONTRACT_ID and the oracle account's testnet balance.",
+  );
+});
+
 const gameId = randomBytes(8).readBigUInt64BE(0);
 const bet = await step("Place a min-wager bet with a random game_id", async () => {
-  const result = await submit(
-    player,
-    new Contract(coinFlip).call(
-      "place_bet",
-      new Address(player.publicKey()).toScVal(),
-      nativeToScVal(HEADS, { type: "u32" }),
-      nativeToScVal(config.minWager, { type: "i128" }),
-      nativeToScVal(gameId, { type: "u64" }),
-    ),
-  );
-  return result;
+  try {
+    return await submit(
+      player,
+      new Contract(coinFlip).call(
+        "place_bet",
+        new Address(player.publicKey()).toScVal(),
+        nativeToScVal(HEADS, { type: "u32" }),
+        nativeToScVal(config.minWager, { type: "i128" }),
+        nativeToScVal(gameId, { type: "u64" }),
+      ),
+    );
+  } catch (error) {
+    const queueLen = await simulateRead(randomGenerator, "get_commitment_queue_len").catch(() => null);
+    throw new Error(`${error.message} (commitment queue len=${queueLen ?? "unknown"})`);
+  }
 });
 console.log(`     game_id=${gameId} tx=${bet.hash} fee=${bet.feeCharged}`);
 

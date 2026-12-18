@@ -29,18 +29,18 @@ Generated from `contracts/Cargo.toml` and `#[test]` attributes in each crate's
 result whenever membership or test attributes change;
 `python3 scripts/contract_inventory.py --check` fails when this block is stale.
 
-- Workspace members: **142**
-- Effectively excluded crates: **12** (a crate listed in both
+- Workspace members: **144**
+- Effectively excluded crates: **10** (a crate listed in both
   `members` and `exclude` is a member, not an exclusion)
 - Crate directories containing a `Cargo.toml`: **154**
 
-**Excluded crates** (12): `higher-lower`, `merch-redemption`, `daily-reward-emission`, `escrow-ledger`, `escrow-vault`, `fanout-distributor`, `guild-progress`, `ladder-checkpoints`, `ladder-seasons`, `loot-crate`, `map-voting`, `mission-ledger`.
+**Excluded crates** (10): `higher-lower`, `daily-reward-emission`, `escrow-ledger`, `escrow-vault`, `fanout-distributor`, `guild-progress`, `ladder-checkpoints`, `loot-crate`, `map-voting`, `mission-ledger`.
 
 #### Test attributes by crate
 
 | Crate | Membership | `#[test]` attributes |
 | --- | --- | ---: |
-| `access-control` | member | 11 |
+| `access-control` | member | 13 |
 | `achievement-badge` | member | 24 |
 | `achievements` | member | 9 |
 | `affiliate-ledger` | member | 6 |
@@ -57,15 +57,15 @@ result whenever membership or test attributes change;
 | `bonus-rotator` | member | 16 |
 | `bonus-vault` | member | 6 |
 | `bounty-escrow` | member | 8 |
-| `campaign-claims` | member | 5 |
-| `challenge-ladder` | member | 6 |
+| `campaign-claims` | member | 6 |
+| `challenge-ladder` | member | 7 |
 | `clan-seasons` | member | 11 |
 | `coin-flip` | member | 44 |
 | `color-prediction` | member | 28 |
 | `combo-rewards` | member | 6 |
 | `comprehensive-test-suite` | member | 8 |
 | `contract-address-registry` | member | 26 |
-| `contract-circuit-breaker` | member | 3 |
+| `contract-circuit-breaker` | member | 4 |
 | `contract-doc-generator` | member | 14 |
 | `contract-health-registry` | member | 8 |
 | `contract-interaction-library` | member | 15 |
@@ -74,15 +74,15 @@ result whenever membership or test attributes change;
 | `contract-role-registry` | member | 21 |
 | `contract-upgrade-timelock` | member | 10 |
 | `creator-drops` | member | 9 |
-| `creator-escrow` | member | 5 |
-| `creator-royalties` | member | 11 |
+| `creator-escrow` | member | 6 |
+| `creator-royalties` | member | 12 |
 | `creator-vaults` | member | 12 |
 | `cross-chain-bridge` | member | 13 |
 | `cross-contract-call-guard` | member | 5 |
-| `cross-contract-handler` | member | 26 |
+| `cross-contract-handler` | member | 27 |
 | `daily-challenges` | member | 15 |
 | `daily-reward-emission` | excluded | 3 |
-| `daily-trivia` | member | 9 |
+| `daily-trivia` | member | 13 |
 | `deployment-scripts` | member | 3 |
 | `dice-roll` | member | 41 |
 | `duel-engine` | member | 4 |
@@ -108,17 +108,17 @@ result whenever membership or test attributes change;
 | `identity-registry` | member | 9 |
 | `jackpot-pool` | member | 13 |
 | `ladder-checkpoints` | excluded | 5 |
-| `ladder-seasons` | excluded | 6 |
+| `ladder-seasons` | member | 6 |
 | `leaderboard` | member | 6 |
-| `lending-pool` | member | 8 |
+| `lending-pool` | member | 9 |
 | `lobby-escrow` | member | 7 |
 | `lobby-gates` | member | 6 |
 | `loot-crate` | excluded | 10 |
 | `loot-rotation` | member | 9 |
 | `map-voting` | excluded | 8 |
 | `matchmaking-queue` | member | 13 |
-| `merch-redemption` | excluded | 5 |
-| `minesweeper-escrow` | member | 7 |
+| `merch-redemption` | member | 5 |
+| `minesweeper-escrow` | member | 8 |
 | `mission-checkins` | member | 9 |
 | `mission-ledger` | excluded | 12 |
 | `mission-pass` | member | 8 |
@@ -126,7 +126,7 @@ result whenever membership or test attributes change;
 | `nft-reward` | member | 8 |
 | `number-guess` | member | 24 |
 | `oracle-integration` | member | 27 |
-| `pattern-puzzle` | member | 14 |
+| `pattern-puzzle` | member | 15 |
 | `penalty-slashing` | member | 6 |
 | `perk-claims` | member | 6 |
 | `player-stamps` | member | 3 |
@@ -134,11 +134,11 @@ result whenever membership or test attributes change;
 | `price-prediction` | member | 37 |
 | `prize-ledger-v2` | member | 5 |
 | `prize-pool` | member | 35 |
-| `prize-router-v2` | member | 7 |
+| `prize-router-v2` | member | 12 |
 | `prize-streamer` | member | 8 |
 | `profile-perks` | member | 4 |
-| `quest-ledger-v2` | member | 10 |
-| `quest-redeemer` | member | 10 |
+| `quest-ledger-v2` | member | 7 |
+| `quest-redeemer` | member | 11 |
 | `queue-rewards` | member | 5 |
 | `raffle-engine` | member | 3 |
 | `random-generator` | member | 41 |
@@ -146,7 +146,7 @@ result whenever membership or test attributes change;
 | `referral-quests` | member | 13 |
 | `referral-rewards` | member | 2 |
 | `referral-system` | member | 27 |
-| `reserve-auction` | member | 6 |
+| `reserve-auction` | member | 7 |
 | `reserve-manager` | member | 9 |
 | `revenue-split` | member | 8 |
 | `reward-bridges` | member | 4 |
@@ -160,11 +160,11 @@ result whenever membership or test attributes change;
 | `round-vouchers` | member | 3 |
 | `season-rewards-vault` | member | 12 |
 | `session-nonce-manager` | member | 14 |
-| `settlement-queue` | member | 17 |
-| `shared` | member | 0 |
-| `speed-trivia` | member | 8 |
-| `sponsor-lockbox` | member | 2 |
-| `sponsor-pool` | member | 10 |
+| `settlement-queue` | member | 18 |
+| `shared` | member | 1 |
+| `speed-trivia` | member | 11 |
+| `sponsor-lockbox` | member | 3 |
+| `sponsor-pool` | member | 11 |
 | `sponsorship-ledger` | member | 11 |
 | `squad-match` | member | 6 |
 | `squad-rewards` | member | 3 |
@@ -174,13 +174,13 @@ result whenever membership or test attributes change;
 | `streak-bonus` | member | 21 |
 | `streak-ladder` | member | 8 |
 | `team-prizes` | member | 9 |
-| `ticket-market` | member | 21 |
-| `ticket-redeemer` | member | 7 |
-| `token-streaming` | member | 8 |
+| `ticket-market` | member | 22 |
+| `ticket-redeemer` | member | 9 |
+| `token-streaming` | member | 10 |
 | `tournament-gates` | member | 7 |
 | `tournament-lobby` | member | 6 |
 | `tournament-system` | member | 19 |
-| `treasury` | member | 14 |
+| `treasury` | member | 15 |
 | `treasury-allocation` | member | 14 |
 | `treasury-safeguard` | member | 9 |
 | `trivia-game` | member | 3 |
@@ -188,12 +188,12 @@ result whenever membership or test attributes change;
 | `vault-claims` | member | 7 |
 | `vault-routing` | member | 2 |
 | `vip-subscription` | member | 24 |
-| `vote-escrow` | member | 3 |
+| `vote-escrow` | member | 7 |
 | `voucher-escrow` | member | 4 |
 | `voucher-minter` | member | 9 |
 | `wallet-claims-v2` | member | 3 |
-| `wallet-reserves` | member | 10 |
-| `wordle-clone` | member | 22 |
+| `wallet-reserves` | member | 14 |
+| `wordle-clone` | member | 25 |
 
 > **A test count is not a security sign-off.** These numbers count `#[test]`
 > attributes mechanically. They do not say what a test asserts, whether it is
