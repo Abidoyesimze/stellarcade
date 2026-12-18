@@ -34,6 +34,9 @@ const GAME_DEFINITIONS = {
     snapshotMethod: 'get_game',
     sideFromData: (data) => SIDES[Number(data.side)] || null,
     sideFromSnapshot: (snapshot) => SIDES[Number(snapshot.side)] || null,
+    // coin-flip Game.side is a u32 restricted to 0 (heads) or 1 (tails).
+    isValidSnapshotSide: (snapshot) =>
+      Number.isInteger(snapshot.side) && snapshot.side >= 0 && snapshot.side < SIDES.length,
   },
   [DICE_ROLL_GAME_TYPE]: {
     placedTopic: ROLL_PLACED_TOPIC,
@@ -44,6 +47,9 @@ const GAME_DEFINITIONS = {
     // shared `side` column holds both "heads"/"tails" and a die face.
     sideFromData: (data) => String(data.prediction),
     sideFromSnapshot: (snapshot) => String(snapshot.prediction),
+    // dice-roll Roll.prediction is a u32 restricted to MIN_FACE..=MAX_FACE.
+    isValidSnapshotSide: (snapshot) =>
+      Number.isInteger(snapshot.prediction) && snapshot.prediction >= 1 && snapshot.prediction <= 6,
   },
 };
 
@@ -73,6 +79,44 @@ const normalizeTxHash = (hash) => {
     throw error;
   }
   return normalized;
+};
+
+/**
+ * An on-chain wager is an i128 token amount in stroops: it must be present
+ * and nonnegative. Returns false for null, undefined, empty, fractional or
+ * non-numeric values (BigInt('') and BigInt(null) would silently coerce).
+ */
+const isNonNegativeAmount = (value) => {
+  if (value === null || value === undefined || value === '') return false;
+  try {
+    return BigInt(value) >= 0n;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Validates a contract snapshot before it is used to reconstruct a game row
+ * (#1724). Returns null when the snapshot is usable, otherwise a stable
+ * reason string for the diagnostic. The snapshot must describe the same
+ * player as the resolution event and carry a schema-valid side/prediction
+ * and a nonnegative wager — defaults are never substituted for a missing or
+ * malformed on-chain game.
+ */
+const validateSnapshot = (game, snapshot, player) => {
+  if (!snapshot || typeof snapshot !== 'object') {
+    return 'snapshot is not a game object';
+  }
+  if (snapshot.player !== player) {
+    return 'snapshot player does not match the event player';
+  }
+  if (!isNonNegativeAmount(snapshot.wager)) {
+    return 'snapshot wager is missing or not a nonnegative amount';
+  }
+  if (!game.isValidSnapshotSide(snapshot)) {
+    return 'snapshot side/prediction is missing or out of range';
+  }
+  return null;
 };
 
 const loadCursor = async (db, name) => {
@@ -237,10 +281,23 @@ const createIndexer = (options = {}) => {
     if (!existing) {
       // Placement predates the indexer's start ledger: read the game from the
       // contract instead of guessing. The placing transaction is unknown, so
-      // tx_hash stays null.
+      // tx_hash stays null. The snapshot must describe this exact game —
+      // same player, schema-valid side and a real nonnegative wager — before
+      // any resolution data is applied (#1724). A malformed snapshot throws,
+      // which rolls the event's transaction back so the cursor does not
+      // advance past it.
       const snapshot = await soroban.simulate(game.contractId, game.snapshotMethod, [
         StellarSdk.nativeToScVal(BigInt(gameId), { type: 'u64' }),
       ]);
+      const invalidReason = validateSnapshot(game, snapshot, player);
+      if (invalidReason) {
+        const error = new Error(
+          `Cannot reconstruct ${game.gameType} game ${gameId} from ${game.snapshotMethod}: ` +
+            invalidReason
+        );
+        error.code = 'INDEXER_INVALID_SNAPSHOT';
+        throw error;
+      }
       await GameModel.insertChainGame(
         placedRow(game, {
           gameId,
@@ -330,13 +387,46 @@ const createIndexer = (options = {}) => {
   /**
    * Polls every configured game. Each game keeps its own cursor, so a backlog
    * on one never blocks the other and their game ids never collide (#1579).
+   * Streams are failure-isolated (#1722): one game's RPC or data failure is
+   * logged and reported, but every other configured game is still polled.
+   * After all streams ran, any failure is rethrown so the cycle is never
+   * reported as a clean success and data-write failures are not swallowed.
    *
    * @returns {Promise<number>} number of events handled across all games
    */
   const processEvents = async () => {
     let handled = 0;
+    const failures = [];
     for (const game of games) {
-      handled += await processGameEvents(game);
+      try {
+        handled += await processGameEvents(game);
+      } catch (err) {
+        failures.push({ game, err });
+        logger.error('Indexer stream failed; continuing with remaining games', {
+          gameType: game.gameType,
+          contractId: game.contractId,
+          cursorName: game.cursorName,
+          error: err.message,
+          code: err.code,
+        });
+      }
+    }
+    if (failures.length === 1) {
+      throw failures[0].err;
+    }
+    if (failures.length > 1) {
+      const error = new Error(
+        `Indexer stream failures: ${failures
+          .map((f) => `${f.game.gameType}: ${f.err.message}`)
+          .join('; ')}`
+      );
+      error.code = failures[0].err.code || 'INDEXER_STREAM_FAILURE';
+      error.failures = failures.map((f) => ({
+        gameType: f.game.gameType,
+        contractId: f.game.contractId,
+        code: f.err.code,
+      }));
+      throw error;
     }
     return handled;
   };
@@ -364,8 +454,7 @@ const startIndexerWorker = (options = {}) => {
   const pollIntervalMs =
     Number(options.pollIntervalMs || process.env.INDEXER_POLL_INTERVAL_MS) ||
     DEFAULT_POLL_INTERVAL_MS;
-  const shutdownDeadlineMs =
-    Number(options.shutdownDeadlineMs) || DEFAULT_SHUTDOWN_DEADLINE_MS;
+  const shutdownDeadlineMs = Number(options.shutdownDeadlineMs) || DEFAULT_SHUTDOWN_DEADLINE_MS;
 
   let stopped = false;
   let timer = null;
