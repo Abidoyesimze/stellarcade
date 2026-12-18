@@ -6,6 +6,10 @@ if (!BigInt.prototype.toJSON) {
 }
 
 const StellarSdk = require('@stellar/stellar-sdk');
+const db = require('../../src/config/database');
+
+beforeAll(() => db.migrate.latest());
+afterAll(() => db.destroy());
 
 jest.mock('../../src/config/stellar', () => ({
   rpc: {
@@ -25,7 +29,8 @@ jest.mock('../../src/config/stellar', () => ({
 // Mock TransactionBuilder to return a serializable mock transaction without BigInt internals
 const mockTx = {
   sign: jest.fn(),
-  toXDR: () => 'AAAA_MOCK_TX_XDR==',
+  fee: '10000',
+  hash: () => Buffer.from('ab'.repeat(32), 'hex'),
 };
 
 jest.mock('@stellar/stellar-sdk', () => {
@@ -120,14 +125,14 @@ describe('SorobanService Unit Tests', () => {
       rpc.prepareTransaction.mockImplementationOnce(async (tx) => tx);
       rpc.sendTransaction.mockResolvedValueOnce({
         status: 'PENDING',
-        hash: 'mock_tx_hash_123',
+        hash: mockTx.hash().toString('hex'),
       });
 
       // First poll returns NOT_FOUND, second returns SUCCESS
       rpc.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' }).mockResolvedValueOnce({
         status: 'SUCCESS',
         ledger: 12345,
-        returnValue: { _val: 42 },
+        returnValue: StellarSdk.xdr.ScVal.scvU32(42),
       });
 
       const result = await sorobanService.invoke(
@@ -139,7 +144,7 @@ describe('SorobanService Unit Tests', () => {
       );
 
       expect(result).toEqual({
-        txHash: 'mock_tx_hash_123',
+        txHash: mockTx.hash().toString('hex'),
         returnValue: 42,
         ledger: 12345,
       });

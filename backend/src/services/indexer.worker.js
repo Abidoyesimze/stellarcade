@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const StellarSdk = require('@stellar/stellar-sdk');
 const logger = require('../utils/logger');
 
@@ -124,11 +125,19 @@ const loadCursor = async (db, name) => {
   return row ? row.cursor : null;
 };
 
-const saveCursor = async (database, name, cursor) => {
-  await database('worker_cursors')
-    .insert({ name, cursor, updated_at: database.fn.now() })
-    .onConflict('name')
-    .merge({ cursor, updated_at: database.fn.now() });
+const advanceCursor = async (db, name, expected, cursor) => {
+  if (expected === null) {
+    const inserted = await db('worker_cursors')
+      .insert({ name, cursor, updated_at: db.fn.now() })
+      .onConflict('name')
+      .ignore()
+      .returning('name');
+    return inserted.length !== 0;
+  }
+  const updated = await db('worker_cursors')
+    .where({ name, cursor: expected })
+    .update({ cursor, updated_at: db.fn.now() });
+  return updated !== 0;
 };
 
 /**
@@ -211,10 +220,19 @@ const createIndexer = (options = {}) => {
   const UserModel = options.UserModel || require('../models/User.model');
   const QuestModel = options.QuestModel || require('../models/Quest.model');
   // Each configured contract is indexed against its own event definition.
-  const games = config.games.map((game) => ({
-    ...game,
-    ...GAME_DEFINITIONS[game.gameType],
-  }));
+  // Deployments sharing a database must set a distinct INDEXER_DEPLOYMENT_ID.
+  // An unset id retains the cursor names used by existing installations.
+  const deploymentId = options.deploymentId ?? process.env.INDEXER_DEPLOYMENT_ID;
+  const games = config.games.map((game) => {
+    const definition = GAME_DEFINITIONS[game.gameType];
+    const cursorName = deploymentId
+      ? 'idx:' +
+        createHash('sha256')
+          .update(JSON.stringify([deploymentId, game.gameType, game.contractId]))
+          .digest('base64url')
+      : definition.cursorName;
+    return { ...game, ...definition, cursorName };
+  });
 
   const findUserId = async (walletAddress, trx) => {
     if (trx) {
@@ -368,18 +386,22 @@ const createIndexer = (options = {}) => {
 
     const { events, cursor: nextCursor } = await soroban.getEvents(query);
     let handled = 0;
+    let expected = cursor;
     for (const event of events) {
       // One event is one atomic unit: its game write, quest credit and cursor
       // advance either all commit or all roll back. A crash at any boundary
       // replays the event and yields exactly one credit (#1580).
-      await db.transaction(async (trx) => {
+      const advanced = await db.transaction(async (trx) => {
+        if (!(await advanceCursor(trx, game.cursorName, expected, event.id))) return false;
         await handleEvent(game, event, trx);
-        await saveCursor(trx, game.cursorName, event.id);
+        return true;
       });
+      if (!advanced) return handled;
+      expected = event.id;
       handled += 1;
     }
     if (nextCursor) {
-      await saveCursor(db, game.cursorName, nextCursor);
+      await advanceCursor(db, game.cursorName, expected, nextCursor);
     }
     return handled;
   };
