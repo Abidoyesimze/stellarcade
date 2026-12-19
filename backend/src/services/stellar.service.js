@@ -352,6 +352,33 @@ const assertWalletNetwork = ({ walletNetwork, expectedNetwork }) => {
   }
 };
 
+// Classic Stellar transactions contain at most 100 operations. Even with
+// one operation per page, one extra request can check for the terminal page.
+const MAX_TRANSACTION_OPERATIONS = 100;
+
+const depositOperations = async (txHash) => {
+  let page = await server.operations().forTransaction(txHash).call();
+  const operations = [];
+  const cursors = new Set();
+
+  while (page.records.length > 0) {
+    const last = page.records[page.records.length - 1];
+    const cursor = last.paging_token || last.id;
+    if (
+      operations.length + page.records.length > MAX_TRANSACTION_OPERATIONS ||
+      (cursor && cursors.has(cursor))
+    ) {
+      throw new Error('Horizon operation pagination did not advance within transaction limits.');
+    }
+    cursors.add(cursor);
+    operations.push(...page.records);
+    if (typeof page.next !== 'function') break;
+    page = await page.next();
+  }
+
+  return operations;
+};
+
 /**
  * Verifies that a deposit payment exists, succeeded, and matches expected criteria on Horizon.
  *
@@ -359,8 +386,9 @@ const assertWalletNetwork = ({ walletNetwork, expectedNetwork }) => {
  * @param {string} params.txHash - 64-character hex transaction hash
  * @param {string} params.expectedSource - Sender Stellar account (G...)
  * @param {string} params.expectedVault - Recipient vault Stellar account (G...)
- * @param {string} [params.expectedAsset='XLM'] - Asset code expected ('XLM' or asset code)
- * @returns {Promise<{ valid: boolean, amount: string, numericAmount: number, asset: string, txHash: string, ledger: number }>}
+ * @param {string|{code: string, issuer: string}} [params.expectedAsset='XLM']
+ *   Native XLM ('XLM' or 'native') or an exact issued asset identity.
+ * @returns {Promise<object>} Verified payment, including its Horizon operation ID.
  */
 const verifyDepositPayment = async ({
   txHash,
@@ -372,6 +400,20 @@ const verifyDepositPayment = async ({
     const error = new Error('Invalid transaction hash format. Expected 64 hex characters.');
     error.statusCode = 400;
     error.code = 'INVALID_TX_HASH';
+    throw error;
+  }
+
+  const native = typeof expectedAsset === 'string' && /^(xlm|native)$/i.test(expectedAsset);
+  if (
+    !native &&
+    (typeof expectedAsset?.code !== 'string' ||
+      !/^[a-zA-Z0-9]{1,12}$/.test(expectedAsset.code) ||
+      typeof expectedAsset?.issuer !== 'string' ||
+      !StellarSdk.StrKey.isValidEd25519PublicKey(expectedAsset.issuer))
+  ) {
+    const error = new Error('Expected native XLM or an issued asset with a valid code and issuer.');
+    error.statusCode = 400;
+    error.code = 'INVALID_EXPECTED_ASSET';
     throw error;
   }
 
@@ -401,9 +443,9 @@ const verifyDepositPayment = async ({
     throw error;
   }
 
-  let operationsResponse;
+  let operations;
   try {
-    operationsResponse = await server.operations().forTransaction(cleanTxHash).call();
+    operations = await depositOperations(cleanTxHash);
   } catch (err) {
     const parsed = parseHorizonError(err);
     const error = new Error(parsed.message || 'Failed to fetch operations for transaction.');
@@ -412,23 +454,29 @@ const verifyDepositPayment = async ({
     throw error;
   }
 
-  const operations = operationsResponse.records || [];
-  const normalizedExpectedAsset = (expectedAsset || 'XLM').toUpperCase();
-
-  const matchingOp = operations.find((op) => {
+  const matches = operations.filter((op) => {
     if (op.type !== 'payment') return false;
     if (op.to !== expectedVault) return false;
 
     const opSource = op.from || op.source_account || tx.source_account;
     if (opSource !== expectedSource) return false;
 
-    if (normalizedExpectedAsset === 'XLM' || normalizedExpectedAsset === 'NATIVE') {
-      return op.asset_type === 'native';
-    } else {
-      return (op.asset_code || '').toUpperCase() === normalizedExpectedAsset;
-    }
+    if (native) return op.asset_type === 'native';
+    return (
+      (op.asset_type === 'credit_alphanum4' || op.asset_type === 'credit_alphanum12') &&
+      op.asset_code === expectedAsset.code &&
+      op.asset_issuer === expectedAsset.issuer
+    );
   });
 
+  if (matches.length > 1) {
+    const error = new Error('Multiple payment operations match the expected deposit.');
+    error.statusCode = 400;
+    error.code = 'AMBIGUOUS_PAYMENT_OP';
+    throw error;
+  }
+
+  const [matchingOp] = matches;
   if (!matchingOp) {
     const error = new Error(
       `No matching payment operation found in transaction for vault ${expectedVault} from ${expectedSource}.`
@@ -450,7 +498,8 @@ const verifyDepositPayment = async ({
     valid: true,
     amount: matchingOp.amount,
     numericAmount,
-    asset: matchingOp.asset_type === 'native' ? 'XLM' : matchingOp.asset_code,
+    asset: native ? 'XLM' : { code: matchingOp.asset_code, issuer: matchingOp.asset_issuer },
+    operationId: matchingOp.id,
     txHash: cleanTxHash,
     ledger: tx.ledger_attr || tx.ledger || 0,
   };
