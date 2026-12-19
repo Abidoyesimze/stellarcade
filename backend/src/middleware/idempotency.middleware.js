@@ -28,13 +28,19 @@ const logger = require('../utils/logger');
  * ## Cache Behavior
  * - Only caches 2xx (successful) responses
  * - Completed TTL: 24 hours
- * - Pending (in-flight) TTL: IDEMPOTENCY_PENDING_TTL_SECONDS (default 60)
+ * - Pending lease: IDEMPOTENCY_PENDING_TTL_SECONDS (default 60), renewed
+ *   while the response is open. After a crash it becomes eligible for takeover
+ *   one lease interval after the last renewal.
+ * - Keyed mutations return a retriable 503 when Redis cannot establish
+ *   ownership. During an outage this sacrifices availability to avoid running
+ *   mutations without duplicate-request protection.
  *
  * ## Ownership
  * Every reservation carries an owner token. Finalization and release are
  * compare-and-set operations guarded by that exact stored value, so an owner
  * whose reservation expired and was taken over can never overwrite or delete
- * the newer owner's reservation.
+ * the newer owner's reservation. This guard applies to Redis state only.
+ * External side effects already in progress can outlive a lost lease.
  *
  * ## When to Use
  * - REQUIRED: Wallet operations (deposit, withdraw)
@@ -59,7 +65,7 @@ const logger = require('../utils/logger');
 // How long a completed response is replayed.
 const COMPLETED_TTL_SECONDS = 24 * 60 * 60;
 // How long an in-flight reservation is treated as live before another request
-// may take it over. Must comfortably exceed the slowest handler.
+// may take it over. Renewals refresh this window.
 const DEFAULT_PENDING_TTL_SECONDS = 60;
 // The reservation key is kept for twice the logical lease. The extra window
 // lets a crashed owner's marker survive long enough for a new request to take
@@ -120,7 +126,9 @@ const duplicateMetadata = (req, key, fingerprint, extra = {}) => ({
 /** Logical lease length for an in-flight reservation, in seconds. */
 const pendingTtlSeconds = () => {
   const configured = Number(process.env.IDEMPOTENCY_PENDING_TTL_SECONDS);
-  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_PENDING_TTL_SECONDS;
+  return Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : DEFAULT_PENDING_TTL_SECONDS;
 };
 
 const pendingValue = (fingerprint, token) =>
@@ -172,7 +180,8 @@ const casDelete = (redisKey, expected) =>
  *   {type: 'owned', value: string} |
  *   {type: 'completed', record: object} |
  *   {type: 'conflict'} |
- *   {type: 'in-progress'}
+ *   {type: 'in-progress'} |
+ *   {type: 'unavailable'}
  * >}
  */
 const reserve = async (redisKey, fingerprint, token, pendingTtl) => {
@@ -216,9 +225,7 @@ const reserve = async (redisKey, fingerprint, token, pendingTtl) => {
     return { type: 'in-progress' };
   }
 
-  // The key kept expiring under us. Fail open rather than block the client; a
-  // completion CAS below will simply not match, so nothing is cached.
-  return { type: 'owned', value: pendingValue(fingerprint, token) };
+  return { type: 'unavailable' };
 };
 
 const idempotency = async (req, res, next) => {
@@ -241,11 +248,19 @@ const idempotency = async (req, res, next) => {
   let outcome;
   try {
     outcome = await reserve(redisKey, fingerprint, token, pendingTtl);
-  } catch (error) {
-    logger.error('[Idempotency] Middleware internal error:', error);
-    // In case of Redis failure, we proceed with the request to avoid blocking users
-    // This is a fail-open design: better to allow duplicates than block legitimate requests
-    return next();
+  } catch {
+    logger.error('[Idempotency] Failed to establish reservation ownership');
+    outcome = { type: 'unavailable' };
+  }
+
+  if (outcome.type === 'unavailable') {
+    res.set('Retry-After', '1');
+    return next(
+      Object.assign(new Error('Idempotency reservation unavailable. Retry with the same key.'), {
+        statusCode: 503,
+        code: 'IDEMPOTENCY_UNAVAILABLE',
+      })
+    );
   }
 
   if (outcome.type === 'completed') {
@@ -263,8 +278,7 @@ const idempotency = async (req, res, next) => {
       });
       return res.status(409).json({
         error: 'Idempotency Conflict',
-        message:
-          'The provided Idempotency-Key was already used with a different request payload.',
+        message: 'The provided Idempotency-Key was already used with a different request payload.',
       });
     }
 
@@ -310,8 +324,7 @@ const idempotency = async (req, res, next) => {
     res.set('Retry-After', '1');
     return res.status(409).json({
       error: 'Idempotency In Progress',
-      message:
-        'A request with this Idempotency-Key is still in progress. Retry once it completes.',
+      message: 'A request with this Idempotency-Key is still in progress. Retry once it completes.',
     });
   }
 
@@ -323,21 +336,69 @@ const idempotency = async (req, res, next) => {
    * compare-and-set on the owner token, so an expired owner cannot clobber a
    * newer reservation.
    */
-  const reservation = outcome.value;
+  // The connection may have closed while reservation acquisition was pending.
+  if (res.destroyed || res.writableEnded) return;
+
+  let reservation = outcome.value;
+  let stopped = false;
+  let timer;
+  let renewal = Promise.resolve();
+
+  const stopRenewing = () => {
+    stopped = true;
+    clearTimeout(timer);
+    res.removeListener('finish', stopRenewing);
+    res.removeListener('close', stopRenewing);
+  };
+
+  const scheduleRenewal = () => {
+    // Graceful shutdown drains HTTP responses before closing Redis. The timer
+    // also allows the process to exit if it is the only work left.
+    timer = setTimeout(
+      () => {
+        if (client.isOpen === false) {
+          stopRenewing();
+          return;
+        }
+        const refreshed = pendingValue(fingerprint, token);
+        renewal = casSet(redisKey, reservation, refreshed, pendingTtl * RESERVATION_TTL_MULTIPLIER)
+          .then((renewed) => {
+            if (renewed) {
+              reservation = refreshed;
+            } else {
+              stopRenewing();
+            }
+          })
+          .catch(() => logger.error('[Idempotency] Failed to renew reservation'))
+          .finally(() => {
+            if (!stopped) scheduleRenewal();
+          });
+      },
+      (pendingTtl * 1000) / 3
+    );
+    timer.unref();
+  };
+
+  res.once('finish', stopRenewing);
+  res.once('close', stopRenewing);
+  scheduleRenewal();
+
   const originalJson = res.json;
   res.json = function (data) {
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      const completed = completedValue(fingerprint, res.statusCode, data);
-      casSet(redisKey, reservation, completed, COMPLETED_TTL_SECONDS).catch((err) => {
-        logger.error('[Idempotency] Failed to store result in Redis:', err);
-      });
-    } else {
-      casDelete(redisKey, reservation).catch((err) => {
-        logger.error('[Idempotency] Failed to release reservation:', err);
-      });
-    }
+    stopRenewing();
+    const statusCode = res.statusCode;
+    const completed =
+      statusCode >= 200 && statusCode < 300 ? completedValue(fingerprint, statusCode, data) : null;
 
-    // Restore original res.json behavior
+    // Finalization must see the exact value written by any in-flight renewal.
+    renewal
+      .then(() =>
+        completed
+          ? casSet(redisKey, reservation, completed, COMPLETED_TTL_SECONDS)
+          : casDelete(redisKey, reservation)
+      )
+      .catch(() => logger.error('[Idempotency] Failed to finalize reservation'));
+
     return originalJson.call(this, data);
   };
 
